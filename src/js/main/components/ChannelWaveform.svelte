@@ -4,6 +4,7 @@
   let {
     channels = [],
     fallback = new Float32Array([0]),
+    fallbackReal = false,
     progress = 0,
     zoom = 1,
     reversed = false,
@@ -17,6 +18,7 @@
   }: {
     channels: Float32Array[];
     fallback: Float32Array;
+    fallbackReal?: boolean;
     progress?: number;
     zoom?: number;
     reversed?: boolean;
@@ -34,6 +36,7 @@
 
   const fallbackPeaks = (values: Float32Array, variation: number) => {
     const peaks = new Float32Array(FALLBACK_BINS * 2);
+    if (!values.length) return peaks;
     let noise = 2166136261 ^ (variation * 2654435761);
     for (let index = 0; index < FALLBACK_BINS; index += 1) {
       const position = (index / Math.max(1, FALLBACK_BINS - 1)) * Math.max(0, values.length - 1);
@@ -98,7 +101,8 @@
   };
 
   let knownChannelCount = $derived(Math.max(0, Math.min(2, Math.floor(channelCountHint || 0))));
-  let awaitingChannelAnalysis = $derived(loading && channels.length === 0 && knownChannelCount === 0);
+  let awaitingChannelAnalysis = $derived(loading && channels.length === 0 && knownChannelCount === 0
+    && !(fallbackReal && fallback.length > 1));
   let fallbackChannelCount = $derived(knownChannelCount || 1);
   let renderedChannels = $derived(channels.length
     ? channels

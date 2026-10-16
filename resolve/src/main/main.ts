@@ -1,6 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { app, BrowserWindow, dialog, Menu, nativeImage, protocol } from "electron";
 import { PLUGIN_ID } from "../shared/types";
@@ -8,7 +8,7 @@ import { registerIpcHandlers } from "./ipc/register";
 import { NativeResolveHost, ResolveHostError, type WorkflowIntegrationModule } from "./services/resolveHost";
 import { LibraryService } from "./services/libraryService";
 import { StorageService } from "./services/storageService";
-import { isSupportedMediaPath, resolveMediaRange, resolveUiAssetPath } from "./uiProtocol";
+import { createMediaResponse, isSupportedMediaPath, resolveUiAssetPath } from "./uiProtocol";
 
 let mainWindow: any = null;
 let host: NativeResolveHost | null = null;
@@ -76,34 +76,7 @@ const registerUiProtocol = (): void => {
         const details = await stat(filePath);
         if (!details.isFile()) return new Response("SoundDesigner media file was not found.", { status: 404 });
         if (details.size > 512 * 1024 * 1024) return new Response("Media file is too large.", { status: 413 });
-        const rangeHeader = request.headers.get("range");
-        const range = resolveMediaRange(rangeHeader, details.size, 2 * 1024 * 1024);
-        if (rangeHeader && !range) {
-          return new Response(null, { status: 416, headers: { "content-range": `bytes */${details.size}` } });
-        }
-        let body: Uint8Array;
-        if (range) {
-          const handle = await open(filePath, "r");
-          try {
-            const bytes = Buffer.alloc(range.end - range.start + 1);
-            const { bytesRead } = await handle.read(bytes, 0, bytes.length, range.start);
-            body = new Uint8Array(bytes.subarray(0, bytesRead));
-          } finally {
-            await handle.close();
-          }
-        } else {
-          body = new Uint8Array(await readFile(filePath));
-        }
-        return new Response(new Uint8Array(body), {
-          status: range ? 206 : 200,
-          headers: {
-            "content-type": UI_CONTENT_TYPES[extension] ?? `audio/${extension.slice(1)}`,
-            "content-length": String(body.byteLength),
-            "accept-ranges": "bytes",
-            ...(range ? { "content-range": `bytes ${range.start}-${range.start + body.byteLength - 1}/${details.size}` } : {}),
-            "x-content-type-options": "nosniff",
-          },
-        });
+        return createMediaResponse(request, filePath, details.size, UI_CONTENT_TYPES[extension] ?? `audio/${extension.slice(1)}`);
       } catch {
         return new Response("SoundDesigner media file was not found.", { status: 404 });
       }

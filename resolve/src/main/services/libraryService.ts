@@ -47,16 +47,6 @@ const nativeKey = (value: string): string => {
 
 const extensionFromPath = (filePath: string): string => path.extname(filePath).slice(1).toLocaleLowerCase("en-US");
 
-const waveformForPath = (filePath: string, bars = 72): number[] => {
-  let value = hashString(nativeKey(filePath)) || 1;
-  return Array.from({ length: bars }, (_, index) => {
-    value = (value * 1664525 + 1013904223) >>> 0;
-    const noise = (value % 1000) / 1000;
-    const envelope = 0.44 + Math.sin((index / bars) * Math.PI) * 0.56;
-    return Math.max(0.12, Math.min(1, (0.2 + noise * 0.8) * envelope));
-  });
-};
-
 const tagsForName = (name: string): string[] => name
   .toLocaleLowerCase("en-US")
   .split(/[\s_\-.]+/)
@@ -122,7 +112,9 @@ export class LibraryService {
         version: 1,
         snapshot: {
           folders: Array.isArray(parsed.snapshot.folders) ? parsed.snapshot.folders : [],
-          sounds: Array.isArray(parsed.snapshot.sounds) ? parsed.snapshot.sounds : [],
+          sounds: Array.isArray(parsed.snapshot.sounds) ? parsed.snapshot.sounds.map(sound => ({
+            ...sound, waveform: (sound as LibrarySound & { waveformReal?: boolean }).waveformReal ? sound.waveform : [],
+          })) : [],
           updatedAt: Number(parsed.snapshot.updatedAt) || 0,
         },
         soundMetadata: Object.fromEntries(Object.entries(parsed.soundMetadata || {}).map(([key, entry]) => [nativeKey(key), entry])),
@@ -196,52 +188,58 @@ export class LibraryService {
       const entries = await readdir(current.directoryPath, { withFileTypes: true }).catch(() => {
         throw new ResolveHostError("LIBRARY_FOLDER_UNAVAILABLE", "A library folder could not be read. The previous index has been preserved; check the disk and folder permissions before rescanning.");
       });
-      for (const entry of entries) {
+      for (let offset = 0; offset < entries.length; offset += 8) {
         assertNotAborted(signal);
-        const entryPath = path.join(current.directoryPath, entry.name);
-        let isDirectory = entry.isDirectory();
-        let isFile = entry.isFile();
-        let details = null;
-        if (entry.isSymbolicLink() || (!isDirectory && !isFile)) {
-          details = await stat(entryPath).catch(() => null);
-          isDirectory = details?.isDirectory() === true;
-          isFile = details?.isFile() === true;
-        }
-        if (isDirectory) {
-          const child = createTreeNode(rootId, entry.name, entryPath);
-          current.node.children.push(child);
-          queue.push({ directoryPath: entryPath, node: child });
-        } else if (isFile) {
-          const extension = extensionFromPath(entryPath);
-          if (!AUDIO_INPUT_EXTENSIONS.has(extension)) continue;
-          details ??= await stat(entryPath).catch(() => null);
-          const name = path.basename(entry.name, path.extname(entry.name));
-          const sound: LibrarySound = {
-            id: `file-${hashString(nativeKey(entryPath))}`,
-            folderId: rootId,
-            directoryId: current.node.id,
-            name,
-            path: entryPath,
-            extension,
-            size: Number(details?.size) || 0,
-            modifiedAt: Number(details?.mtimeMs) || 0,
-            duration: 0,
-            tags: tagsForName(name),
-            waveform: waveformForPath(entryPath),
-          };
-          sounds.push(sound);
-          current.node.directFileCount += 1;
-        }
+        const batch = await Promise.all(entries.slice(offset, offset + 8).map(async (entry) => ({
+          entry,
+          details: entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())
+            || (entry.isFile() && AUDIO_INPUT_EXTENSIONS.has(extensionFromPath(entry.name)))
+            ? await stat(path.join(current.directoryPath, entry.name)).catch(() => null) : null,
+        })));
+        for (const { entry, details } of batch) {
+          assertNotAborted(signal);
+          const entryPath = path.join(current.directoryPath, entry.name);
+          let isDirectory = entry.isDirectory();
+          let isFile = entry.isFile();
+          if (entry.isSymbolicLink() || (!isDirectory && !isFile)) {
+            isDirectory = details?.isDirectory() === true;
+            isFile = details?.isFile() === true;
+          }
+          if (isDirectory) {
+            const child = createTreeNode(rootId, entry.name, entryPath);
+            current.node.children.push(child);
+            queue.push({ directoryPath: entryPath, node: child });
+          } else if (isFile) {
+            const extension = extensionFromPath(entryPath);
+            if (!AUDIO_INPUT_EXTENSIONS.has(extension)) continue;
+            const name = path.basename(entry.name, path.extname(entry.name));
+            const sound: LibrarySound = {
+              id: `file-${hashString(nativeKey(entryPath))}`,
+              folderId: rootId,
+              directoryId: current.node.id,
+              name,
+              path: entryPath,
+              extension,
+              size: Number(details?.size) || 0,
+              modifiedAt: Number(details?.mtimeMs) || 0,
+              duration: 0,
+              tags: tagsForName(name),
+              waveform: [],
+            };
+            sounds.push(sound);
+            current.node.directFileCount += 1;
+          }
 
-        processedEntries += 1;
-        if (processedEntries % 192 === 0) {
-          onProgress?.({
-            operationId,
-            files: sounds.length,
-            folders: visited.size + queue.length - queueIndex,
-            currentPath: current.directoryPath,
-          });
-          await new Promise<void>((resolve) => setImmediate(resolve));
+          processedEntries += 1;
+          if (processedEntries % 192 === 0) {
+            onProgress?.({
+              operationId,
+              files: sounds.length,
+              folders: visited.size + queue.length - queueIndex,
+              currentPath: current.directoryPath,
+            });
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
         }
       }
       onProgress?.({

@@ -48,7 +48,8 @@ describe("local media byte ranges", () => {
     expect(resolveMediaRange("bytes=-9007199254740992", 1000)).toBeNull();
   });
 
-  test("bounds open-ended streaming reads without changing the requested start", () => {
-    expect(resolveMediaRange("bytes=100-", 10_000, 1024)).toEqual({ start: 100, end: 1123 });
+  test("open-ended playback includes the entire requested tail rather than truncating the clip", () => {
+    expect(resolveMediaRange("bytes=100-", 10_000)).toEqual({ start: 100, end: 9999 });
+    expect(resolveMediaRange("bytes=0-", 47_628_044)).toEqual({ start: 0, end: 47_628_043 });
   });
 });

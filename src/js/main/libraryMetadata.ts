@@ -53,6 +53,7 @@ let metadataDirty = false;
 let metadataRevision = 0;
 let savingRevision: number | null = null;
 let legacyDocument: MetadataDocument | null = null;
+let portableMetadataSignature: string | undefined;
 
 const nativeKey = (nativePath: string) => {
   const normalized = normalizeDialogPath(nativePath);
@@ -165,11 +166,13 @@ export const flushLibraryMetadata = () => {
 };
 
 export const loadPortableLibraryMetadata = async () => {
-  if (!platform().capabilities.nativeStorage) return;
-  if (metadataDirty) return;
+  if (!platform().capabilities.nativeStorage || metadataDirty) return false;
   const local = loadDocument();
+  const revision = metadataRevision;
   const result = await platform().storage.getLibraryMetadata();
-  if (!result.ok || metadataDirty) return;
+  if (!result.ok || metadataDirty || revision !== metadataRevision) return false;
+  const signature = JSON.stringify(result.data);
+  if (signature === portableMetadataSignature && !legacyDocument) return false;
   if (result.data) {
     const portable = sanitizeDocument(result.data);
     if (legacyDocument) {
@@ -185,17 +188,21 @@ export const loadPortableLibraryMetadata = async () => {
   }
   const rawSounds = (result.data as Partial<MetadataDocument> | null)?.sounds || {};
   if (!result.data || legacyDocument || Object.keys(rawSounds).some(key => /^(scorpion|freesound):/.test(key))) {
-    const saved = await platform().storage.saveLibraryMetadata(documentCache!);
-    if (!saved.ok) return;
+    const saved = await platform().storage.saveLibraryMetadata(JSON.parse(JSON.stringify(documentCache!)));
+    if (!saved.ok) return false;
     if (legacyDocument) {
       try { localStorage.setItem(MIGRATION_KEY, "true"); } catch (_error) {}
       legacyDocument = null;
     }
   }
+  if (metadataDirty || revision !== metadataRevision) return false;
   try { localStorage.setItem(BROWSER_KEY, JSON.stringify(documentCache)); } catch (_error) {}
+  portableMetadataSignature = signature;
+  return true;
 };
 
 const scheduleSave = () => {
+  portableMetadataSignature = undefined;
   metadataDirty = true;
   metadataRevision += 1;
   if (saveTimer) window.clearTimeout(saveTimer);
@@ -216,9 +223,9 @@ export const hydrateLibraryMetadata = (folders: LibraryFolder[], sounds: SoundFi
   folders: folders.map((folder) => ({ ...folder, tree: hydrateNode(folder.tree) })),
   sounds: sounds.map((sound) => {
     const stored = loadDocument().sounds[soundKey(sound)];
-    const cachedWaveform = stored?.waveformFingerprint === waveformFingerprint(sound)
-      && Array.isArray(stored.waveform)
+    const cachedWaveform = Array.isArray(stored?.waveform)
       && stored.waveform.length > 1
+      && stored.waveformFingerprint === waveformFingerprint(sound)
       ? Float32Array.from(stored.waveform.map((value) => Math.max(0, Math.min(1, Number(value) || 0))))
       : null;
     return {

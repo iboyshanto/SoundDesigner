@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createReadStream } from "node:fs";
 import { AUDIO_INPUT_EXTENSIONS } from "../shared/audioFormats";
 
 const SCHEME = "sounddesigner:";
@@ -32,7 +33,7 @@ export const resolveUiAssetPath = (requestUrl: string, uiRoot: string): string |
   return filePath;
 };
 
-export const resolveMediaRange = (header: string | null, size: number, maximumBytes = Number.POSITIVE_INFINITY): { start: number; end: number } | null => {
+export const resolveMediaRange = (header: string | null, size: number): { start: number; end: number } | null => {
   if (!header) return null;
   const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
   if (!match || size <= 0 || (!match[1] && !match[2])) return null;
@@ -43,7 +44,37 @@ export const resolveMediaRange = (header: string | null, size: number, maximumBy
     ? requestedStart
     : Number.isFinite(requestedEnd) ? Math.max(0, size - requestedEnd) : 0;
   const requestedLastByte = Number.isFinite(requestedEnd) && match[1] ? Math.min(size - 1, requestedEnd) : size - 1;
-  const end = Math.min(requestedLastByte, start + maximumBytes - 1);
+  const end = requestedLastByte;
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= size || end < start) return null;
   return { start, end };
+};
+
+export const createMediaResponse = (request: Request, filePath: string, size: number, contentType: string): Response => {
+  const rangeHeader = request.headers.get("range");
+  const range = resolveMediaRange(rangeHeader, size);
+  if (rangeHeader && !range) return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+  const start = range?.start ?? 0;
+  const end = range?.end ?? size - 1;
+  const headers = {
+    "content-type": contentType,
+    "content-length": String(Math.max(0, end - start + 1)),
+    "accept-ranges": "bytes",
+    ...(range ? { "content-range": `bytes ${start}-${end}/${size}` } : {}),
+    "x-content-type-options": "nosniff",
+  };
+  if (!size || request.method === "HEAD") return new Response(null, { status: range ? 206 : 200, headers });
+  // Limit each disk read, not the response: Chromium treats a shortened WAV response as the whole clip.
+  const source = createReadStream(filePath, { start, end, highWaterMark: 64 * 1024 });
+  const iterator = source[Symbol.asyncIterator]();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await iterator.next();
+        if (chunk.done) controller.close();
+        else controller.enqueue(chunk.value);
+      } catch (error) { controller.error(error); }
+    },
+    cancel() { source.destroy(); },
+  });
+  return new Response(body, { status: range ? 206 : 200, headers });
 };

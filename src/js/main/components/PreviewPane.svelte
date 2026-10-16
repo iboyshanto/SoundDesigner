@@ -275,6 +275,7 @@
         {channels}
         loading={channelsLoading}
         fallback={sound ? sound.waveform : fallbackWaveform}
+        fallbackReal={sound?.waveformReal === true}
         {progress}
         {zoom}
         reversed={reversed && !selection}

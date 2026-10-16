@@ -28,6 +28,21 @@ const fixture = async () => {
 };
 
 describe("local library service", () => {
+  test("compacts old placeholder waveforms without changing audio records or saved real peaks", async () => {
+    const { root, state } = await fixture();
+    const initial = await new LibraryService(state).addFolder(root);
+    const oldSounds = initial.sounds.map((sound, index) => ({ ...sound, waveform: Array(72).fill(0.4), ...(index === 0 ? { waveformReal: true } : {}) }));
+    await state.writeLibrary({ version: 1, snapshot: { ...initial, sounds: oldSounds }, soundMetadata: {}, folderMetadata: {} });
+    const service = new LibraryService(state);
+    const snapshot = await service.getSnapshot();
+    expect(snapshot.sounds[0].waveform).toEqual(oldSounds[0].waveform);
+    expect(snapshot.sounds.slice(1).every(sound => sound.waveform.length === 0)).toBe(true);
+    expect(snapshot.sounds.map(({ waveform, ...sound }) => sound)).toEqual(oldSounds.map(({ waveform, ...sound }) => sound));
+    await service.setSoundFavorite(snapshot.sounds[1].id, true);
+    const restored = await new LibraryService(state).getSnapshot();
+    expect(restored.sounds[1].favorite).toBe(true);
+    expect(restored.sounds[1].waveform).toEqual([]);
+  });
   test("a disappearing or unreadable subfolder cannot silently prune the previous index", async () => {
     const { root, state } = await fixture();
     const service = new LibraryService(state);
@@ -82,7 +97,7 @@ describe("local library service", () => {
     expect(snapshot.folders[0].tree.children.map((node) => node.name)).toEqual(["Ambience", "Foley"]);
     expect(snapshot.folders[0].tree.children[0].children[0].name).toBe("Rain");
     expect(snapshot.sounds.find((sound) => sound.name === "City Rain")?.tags).toEqual(["city", "rain"]);
-    expect(snapshot.sounds[0].waveform).toHaveLength(72);
+    expect(snapshot.sounds[0].waveform).toHaveLength(0);
     expect(progress.at(-1)).toBe(3);
   });
 

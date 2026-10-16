@@ -21,6 +21,7 @@
 
   const realPeaks = (source: Float32Array) => {
     const peaks = new Float32Array(MINI_POINTS * 2);
+    if (!source.length) return peaks;
     for (let index = 0; index < MINI_POINTS; index += 1) {
       const position = (index / Math.max(1, MINI_POINTS - 1)) * Math.max(0, source.length - 1);
       const left = Math.floor(position);

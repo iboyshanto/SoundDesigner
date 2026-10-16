@@ -57,7 +57,9 @@ export class AdobeLibraryService {
         version: 1,
         snapshot: {
           folders: Array.isArray(parsed.snapshot.folders) ? parsed.snapshot.folders : [],
-          sounds: Array.isArray(parsed.snapshot.sounds) ? parsed.snapshot.sounds : [],
+          sounds: Array.isArray(parsed.snapshot.sounds) ? parsed.snapshot.sounds.map(sound => ({
+            ...sound, waveform: sound.waveformReal ? sound.waveform : [],
+          })) : [],
           updatedAt: Number(parsed.snapshot.updatedAt) || 0,
         },
         soundMetadata: Object.fromEntries(Object.entries(parsed.soundMetadata || {}).map(([key, entry]) => [nativeKey(key), entry])),

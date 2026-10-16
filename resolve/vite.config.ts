@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const emptyNodeModule = "\0sounddesigner-resolve-empty-node";
 const emptyCepModule = "\0sounddesigner-resolve-empty-cep";
-const nodeExports = ["crypto", "assert", "buffer", "child_process", "cluster", "dgram", "dns", "domain", "events", "fs", "http", "https", "net", "os", "path", "punycode", "querystring", "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util", "v8", "vm", "zlib"];
+const nodeExports = ["crypto", "fs", "https", "os", "path"];
 
 const resolveCompatibility = () => ({
   name: "sounddesigner-resolve-compatibility",

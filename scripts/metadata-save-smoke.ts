@@ -8,10 +8,14 @@ const stored = new Map<string, string>();
 (globalThis as any).localStorage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value) };
 mock.module("../src/js/lib/utils/bolt", () => ({ csi: {} }));
 let reads = 0;
+let nativeMetadata: any = { version: 1, sounds: {}, folders: {}, collections: [], updatedAt: 0 };
+let holdRead: ((value: any) => Promise<any>) | undefined;
 const writes: Array<{ value: any; source: any; finish: (result: any) => void }> = [];
 registerPlatform({ mode: "resolve", capabilities: { nativeStorage: true }, storage: {
-  getLibraryMetadata: async () => { reads++; return { ok: true, data: { version: 1, sounds: {}, folders: {}, collections: [], updatedAt: 0 } }; },
-  saveLibraryMetadata: (value: unknown) => new Promise(finish => writes.push({ value: structuredClone(value), source: value, finish })),
+  getLibraryMetadata: async () => { reads++; const result = { ok: true, data: structuredClone(nativeMetadata) }; return holdRead ? holdRead(result) : result; },
+  saveLibraryMetadata: (value: unknown) => new Promise(resolve => writes.push({ value: structuredClone(value), source: value,
+    finish: result => { if (result.ok) nativeMetadata = structuredClone(value); resolve(result); },
+  })),
 } } as unknown as SoundDesignerPlatform);
 const metadata = await import("../src/js/main/libraryMetadata");
 const first = [{ id: "one", name: "Whoosh", parentId: "" }];
@@ -40,4 +44,39 @@ writes[2].finish({ ok: true });
 await Promise.resolve();
 await metadata.loadPortableLibraryMetadata();
 assert.equal(reads, 1, "A completed latest save allows refresh again");
+const cachedCollections = metadata.loadFavoriteCollections();
+assert.equal(await metadata.loadPortableLibraryMetadata(), false, "Unchanged portable metadata does not need another hydration");
+assert.deepEqual(metadata.loadFavoriteCollections(), cachedCollections);
+const earlierNative = structuredClone(nativeMetadata);
+const third = [{ id: "three", name: "Music", parentId: "" }];
+metadata.saveFavoriteCollections(third);
+metadata.flushLibraryMetadata();
+writes[3].finish({ ok: true });
+await Promise.resolve();
+nativeMetadata = earlierNative;
+assert.equal(await metadata.loadPortableLibraryMetadata(), true, "An external return to an earlier snapshot still refreshes after a local save");
+assert.deepEqual(metadata.loadFavoriteCollections(), earlierNative.collections);
+let releaseRead!: () => void;
+holdRead = result => new Promise(resolve => { releaseRead = () => resolve(result); });
+const staleRefresh = metadata.loadPortableLibraryMetadata();
+while (!releaseRead) await Promise.resolve();
+metadata.saveFavoriteCollections(third);
+metadata.flushLibraryMetadata();
+writes[4].finish({ ok: true });
+await Promise.resolve();
+holdRead = undefined;
+releaseRead();
+assert.equal(await staleRefresh, false, "A read started before a completed save must not restore stale metadata");
+assert.deepEqual(metadata.loadFavoriteCollections(), third);
+nativeMetadata = null;
+const initializingStorage = metadata.loadPortableLibraryMetadata();
+while (writes.length < 6) await Promise.resolve();
+metadata.saveFavoriteCollections(second);
+assert.deepEqual(writes[5].source.collections, third, "Storage initialization also receives an immutable metadata snapshot");
+writes[5].finish({ ok: true });
+assert.equal(await initializingStorage, false, "An initialization finishing after a local edit cannot mark that edit as refreshed");
+metadata.flushLibraryMetadata();
+writes[6].finish({ ok: true });
+await Promise.resolve();
+assert.deepEqual(metadata.loadFavoriteCollections(), second);
 console.log("Metadata pending/failed-save regressions passed.");

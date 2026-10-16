@@ -11,7 +11,7 @@ export const createLibraryTabs = (): SearchTab[] => [{
 
 export const searchTabLabel = (tab: SearchTab, folderNameForId: FolderNameResolver) => tab.query.trim()
   || folderNameForId(tab.folderId)
-  || (tab.id === "search-library" ? "All sounds" : "New search");
+  || (tab.folderId === "all" || tab.id === "search-library" ? "All sounds" : "New search");
 
 export const updateSearchTabFolder = (
   tabs: SearchTab[],
@@ -35,11 +35,4 @@ export const updateSearchTabQuery = (
   return { ...updatedTab, label: searchTabLabel(updatedTab, folderNameForId) };
 });
 
-export const createSearchTab = (
-  id: string,
-  folderId: string,
-  folderNameForId: FolderNameResolver,
-): SearchTab => {
-  const tab: SearchTab = { id, label: "", query: "", folderId };
-  return { ...tab, label: searchTabLabel(tab, folderNameForId) };
-};
+export const createSearchTab = (id: string): SearchTab => ({ id, label: "All sounds", query: "", folderId: "all" });

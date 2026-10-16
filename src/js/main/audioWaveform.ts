@@ -1,21 +1,31 @@
 import { isLibraryMediaUrl } from "./cloudLibrary";
 import { fs, https } from "../lib/cep/node";
 import { platform } from "../platform/client";
+import { fileUrl } from "./library";
 import { encodeRenderedWave, renderAudioProcessing } from "./audioEffects";
 import type { AudioProcessingSettings, AudioSegmentSelection, SoundFile } from "./types";
 
 // Keep enough source detail for the 3x preview zoom while the renderer caps the
 // number of SVG points it draws. This remains tiny compared with decoded audio:
-// roughly 24 KB per channel rather than retaining full PCM sample buffers.
+// roughly 12 KB per channel rather than retaining full PCM sample buffers.
 const PEAK_BINS = 1536;
 const MAX_DECODE_BYTES = 32 * 1024 * 1024;
 const MAX_DECODE_DURATION_SECONDS = 120;
+// shortcut: Full-file waveform decoding is bounded; use native streaming peaks for larger recordings.
+const MAX_WAVEFORM_BYTES = 128 * 1024 * 1024;
+const MAX_WAVEFORM_DURATION_SECONDS = 30 * 60;
+const WAVEFORM_SAMPLE_RATE = 12000;
 const MAX_CACHE_ENTRIES = 8;
 const MAX_PREVIEW_PCM_BYTES = 96 * 1024 * 1024;
 const channelCache = new Map<string, Float32Array[]>();
+const pendingWaveforms = new Map<string, { consumers: Set<(() => boolean) | undefined>; promise: Promise<Float32Array[]>; wasCancelled: () => boolean }>();
+let waveformJobs: Promise<unknown> = Promise.resolve();
 let processedPreviewDecodeCache: { key: string; buffer: AudioBuffer } | null = null;
 let processedPreviewDecodePending: { key: string; promise: Promise<AudioBuffer> } | null = null;
 let processedPreviewEvictionTimer = 0;
+
+export const canAnalyzeWaveform = (fileSize: number, durationSeconds: number) =>
+  fileSize <= MAX_WAVEFORM_BYTES && durationSeconds <= MAX_WAVEFORM_DURATION_SECONDS;
 
 const retainProcessedPreviewDecode = (key: string, buffer: AudioBuffer) => {
   processedPreviewDecodeCache = { key, buffer };
@@ -159,9 +169,17 @@ const readRemoteAudio = async (remoteUrl: string, shouldContinue?: () => boolean
   return readRemoteAudioWithNode(remoteUrl, shouldContinue);
 };
 
-const extractPeaks = (samples: Float32Array, bins: number) => {
+const extractPeaks = async (samples: Float32Array, bins: number, shouldContinue?: () => boolean) => {
   const peaks = new Float32Array(bins * 2);
+  let yieldedAt = Date.now();
   for (let bin = 0; bin < bins; bin += 1) {
+    if (bin % 16 === 0) {
+      if (shouldContinue && !shouldContinue()) return null;
+      if (Date.now() - yieldedAt >= 8) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        yieldedAt = Date.now();
+      }
+    }
     const start = Math.floor((bin * samples.length) / bins);
     const end = Math.min(samples.length, Math.max(start + 1, Math.floor(((bin + 1) * samples.length) / bins)));
     let minimum = 0;
@@ -223,24 +241,76 @@ const decodeAudioBytes = async (
     rememberChannels(cacheKey, cached);
     return cached;
   }
+  const OfflineAudioContextConstructor = window.OfflineAudioContext;
   const AudioContextConstructor = window.AudioContext;
-  if (!AudioContextConstructor || (shouldContinue && !shouldContinue())) return [];
-  let context: AudioContext | null = null;
+  if ((!OfflineAudioContextConstructor && !AudioContextConstructor) || (shouldContinue && !shouldContinue())) return [];
+  let context: AudioContext | OfflineAudioContext | null = null;
   try {
-    context = new AudioContextConstructor();
+    // Decode without opening/closing an output device while the HTML audio preview is playing.
+    context = OfflineAudioContextConstructor
+      ? new OfflineAudioContextConstructor(1, 1, WAVEFORM_SAMPLE_RATE)
+      : new AudioContextConstructor({ sampleRate: WAVEFORM_SAMPLE_RATE });
     const audioBuffer = await context.decodeAudioData(bytes);
     if (shouldContinue && !shouldContinue()) return [];
-    if (audioBuffer.duration > MAX_DECODE_DURATION_SECONDS
+    if (audioBuffer.duration > MAX_WAVEFORM_DURATION_SECONDS
       || audioBuffer.length * audioBuffer.numberOfChannels * 4 > MAX_PREVIEW_PCM_BYTES) return [];
     const channels: Float32Array[] = [];
     for (let channel = 0; channel < audioBuffer.numberOfChannels; channel += 1) {
-      channels.push(extractPeaks(audioBuffer.getChannelData(channel), PEAK_BINS));
+      const peaks = await extractPeaks(audioBuffer.getChannelData(channel), PEAK_BINS, shouldContinue);
+      if (!peaks) return [];
+      channels.push(peaks);
     }
     rememberChannels(cacheKey, channels);
     return channels;
   } finally {
-    try { if (context) await context.close(); } catch (_error) {}
+    try { if (context && "close" in context) await context.close(); } catch (_error) {}
   }
+};
+
+const requestWaveform = async (
+  key: string,
+  read: (shouldContinue: () => boolean) => Promise<ArrayBuffer>,
+  shouldContinue?: () => boolean,
+): Promise<Float32Array[]> => {
+  const cached = channelCache.get(key);
+  if (cached) {
+    rememberChannels(key, cached);
+    return cached;
+  }
+  let pending = pendingWaveforms.get(key);
+  if (!pending) {
+    const consumers = new Set<(() => boolean) | undefined>();
+    let cancelled = false;
+    const wanted = () => {
+      for (const consumer of consumers) {
+        try { if (!consumer || consumer()) return true; } catch (_error) { /* Disposed consumers cannot block the shared queue. */ }
+      }
+      cancelled = true;
+      return false;
+    };
+    // One waveform job at a time bounds native reads and decoder memory during rapid selection.
+    const promise = waveformJobs.then(async () => {
+      if (!wanted()) return [];
+      try {
+        const bytes = await read(wanted);
+        if (!wanted()) return [];
+        const channels = bytes.byteLength > MAX_WAVEFORM_BYTES ? [] : await decodeAudioBytes(bytes, key, wanted);
+        if (wanted() && !cancelled) rememberChannels(key, channels);
+        return channels;
+      } catch (_error) {
+        return [];
+      }
+    }).finally(() => { pendingWaveforms.delete(key); });
+    pending = { consumers, promise, wasCancelled: () => cancelled };
+    pendingWaveforms.set(key, pending);
+    waveformJobs = promise;
+  }
+  pending.consumers.add(shouldContinue);
+  const channels = await pending.promise;
+  try { if (shouldContinue && !shouldContinue()) return []; } catch (_error) { return []; }
+  // A new consumer can arrive while a cancelled context is still closing.
+  if (!channels.length && pending.wasCancelled() && !channelCache.has(key)) return requestWaveform(key, read, shouldContinue);
+  return channels;
 };
 
 export const decodeAudioWaveformChannels = async (
@@ -253,25 +323,22 @@ export const decodeAudioWaveformChannels = async (
   if (
     !filePath
     || (!window.cep && !platform().capabilities.nativeAudioPreparation)
-    || fileSize > MAX_DECODE_BYTES
-    || durationSeconds > MAX_DECODE_DURATION_SECONDS
+    || !canAnalyzeWaveform(fileSize, durationSeconds)
     || (!platform().capabilities.nativeAudioPreparation && typeof fs.readFile !== "function")
     || (shouldContinue && !shouldContinue())
   ) return [];
   const cacheKey = `${filePath}:${modifiedAt}:${fileSize}`;
-  const cached = channelCache.get(cacheKey);
-  if (cached) {
-    rememberChannels(cacheKey, cached);
-    return cached;
-  }
-
-  try {
-    const bytes = await readAudioFile(filePath);
-    if (shouldContinue && !shouldContinue()) return [];
-    return await decodeAudioBytes(bytes, cacheKey, shouldContinue);
-  } catch (_error) {
-    return [];
-  }
+  return requestWaveform(cacheKey, async () => {
+    if (platform().mode !== "resolve") return readAudioFile(filePath);
+    // The media protocol avoids serializing a full audio file through Electron IPC during playback.
+    const response = await fetch(fileUrl(filePath), { cache: "no-store" });
+    if (!response.ok) throw new Error(`Waveform read failed (HTTP ${response.status}).`);
+    if (Number(response.headers.get("content-length")) > MAX_WAVEFORM_BYTES) {
+      await response.body?.cancel();
+      throw new Error("The waveform source is too large.");
+    }
+    return response.arrayBuffer();
+  }, shouldContinue);
 };
 
 export const decodeRemoteAudioWaveformChannels = async (
@@ -279,19 +346,9 @@ export const decodeRemoteAudioWaveformChannels = async (
   durationSeconds = 0,
   shouldContinue?: () => boolean,
 ) => {
-  if (!remoteUrl || durationSeconds > MAX_DECODE_DURATION_SECONDS || (shouldContinue && !shouldContinue())) return [];
+  if (!remoteUrl || !canAnalyzeWaveform(0, durationSeconds) || (shouldContinue && !shouldContinue())) return [];
   const cacheKey = `remote:${remoteUrl}`;
-  const cached = channelCache.get(cacheKey);
-  if (cached) {
-    rememberChannels(cacheKey, cached);
-    return cached;
-  }
-  try {
-    const bytes = await readRemoteAudio(remoteUrl, shouldContinue);
-    return await decodeAudioBytes(bytes, cacheKey, shouldContinue);
-  } catch (_error) {
-    return [];
-  }
+  return requestWaveform(cacheKey, wanted => readRemoteAudio(remoteUrl, wanted), shouldContinue);
 };
 
 const processedPreviewSourceKey = (sound: SoundFile) => sound.path

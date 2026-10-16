@@ -49,7 +49,14 @@ const details = { path: "C:\\Shared\\Downloads\\hit.mp3", size: 8, modifiedAt: 4
 };
 registerPlatform(createResolvePlatform());
 const { parsePortableLibraryMetadata, parsePortablePreferences } = await import("../resolve/src/shared/contracts");
-globalThis.fetch = (async () => { throw new Error("Resolve must use its native network service."); }) as typeof fetch;
+globalThis.fetch = (async (url) => {
+  if (String(url).startsWith("sounddesigner://media/")) {
+    assert.equal(Buffer.from(new URL(String(url)).pathname.slice(1), "base64url").toString("utf8"), details.path);
+    calls.push("media-stream");
+    return new Response(new Uint8Array([1, 2, 3]));
+  }
+  throw new Error("Resolve must use its native network service for remote requests.");
+}) as typeof fetch;
 const { searchCloudLibrary, resolveCloudPreview } = await import("../src/js/main/cloudLibrary");
 const { searchFreesound } = await import("../src/js/main/freesound");
 const { fileUrl, sameNativePath, folderNameFromPath, audioExtensionFromPath, normalizeDialogPath } = await import("../src/js/main/library");
@@ -87,7 +94,8 @@ const samples = new Float32Array(80).fill(0.2);
 };
 const options = { host: "resolve" as const, project: { ok: true, host: "resolve" as const, projectPath: "resolve:project-1", message: "ready" }, conversionPolicy: "unsupported" as const, normalization: "preserve" as const, normalizationTargetDb: -1 };
 const { decodeAudioWaveformChannels } = await import("../src/js/main/audioWaveform");
-assert.equal((await decodeAudioWaveformChannels(details.path, details.size, details.modifiedAt, 0.01)).length, 1, "Local waveform must read through the native bridge without CEP");
+assert.equal((await decodeAudioWaveformChannels(details.path, details.size, details.modifiedAt, 0.01)).length, 1, "Local waveform must read through the native media protocol without CEP or bulk audio IPC");
+assert.equal(calls.includes("read-file"), false, "Waveform reads cannot serialize the whole audio through IPC");
 const downloadProgress: number[] = [];
 for (const sound of [cloud[0], freesound.sounds[0]]) {
   const prepared = await prepareAudioForHost(sound, { ...options, onProgress: (_stage, _message, progress) => { if (progress !== undefined) downloadProgress.push(progress); } });
@@ -111,17 +119,17 @@ const snapshotFunction = app.match(/const applyNativeLibrarySnapshot = [\s\S]*?\
 assert.ok(snapshotFunction);
 const snapshotCode = new Bun.Transpiler({ loader: "ts", target: "browser" }).transformSync(snapshotFunction);
 const searchTabs = [{ id: "search-library", label: "whoosh", query: "whoosh", folderId: "all" }, { id: "search-2", label: "hit", query: "hit", folderId: "all" }];
-const runSnapshot = new Function("selection", "freesoundSounds", "savedCloudFavorites", "snapshot", "initialTabs", "searchTabLabel", `
+const runSnapshot = new Function("selection", "freesoundSounds", "savedCloudFavorites", "snapshot", "initialTabs", "searchTabLabel", "selected", `
   let selectedId = selection, folders = [], sounds = [];
   let tabs = initialTabs, activeTabId = "search-library";
-  const hydrateLibraryMetadata = (folders, sounds) => ({ folders, sounds });
+  const hydrateLibraryMetadata = (folders, sounds) => ({ folders, sounds: sounds.map(sound => ({ ...sound })) });
   const folderNameForId = () => "";
   ${snapshotCode}
   applyNativeLibrarySnapshot(snapshot);
   applyNativeLibrarySnapshot(snapshot);
   return { tabs, activeTabId, selectedId, sounds };
 `);
-const refreshSnapshot = (selection: string, cloud: unknown[], favorites: unknown[], snapshot: unknown, tabs: unknown[]) => runSnapshot(selection, cloud, favorites, snapshot, tabs, searchTabLabel);
+const refreshSnapshot = (selection: string, cloud: unknown[], favorites: unknown[], snapshot: unknown, tabs: unknown[], selected?: unknown) => runSnapshot(selection, cloud, favorites, snapshot, tabs, searchTabLabel, selected);
 for (const [liveCloud, favorites] of [[[cloud[0]], []], [[], [cloud[0]]]]) {
   const refreshed = refreshSnapshot(cloud[0].id, liveCloud, favorites, { folders: [], sounds: [] }, searchTabs);
   assert.equal(refreshed.tabs, searchTabs, "Focus/visibility refresh must preserve every search tab even without local folders");
@@ -130,6 +138,14 @@ for (const [liveCloud, favorites] of [[[cloud[0]], []], [[], [cloud[0]]]]) {
 }
 assert.equal(refreshSnapshot(local.id, [], [], { folders: [], sounds: [] }, searchTabs).selectedId, "", "Deleted local sounds must still lose selection");
 assert.equal(refreshSnapshot(local.id, [], [], { folders: [], sounds: [local] }, searchTabs).selectedId, local.id);
+const measuredPreview = { ...local, duration: 180 };
+for (const patch of [{}, { path: "C:/changed.wav" }, { size: local.size + 1 }, { modifiedAt: local.modifiedAt + 1 }, { duration: 144 }]) {
+  const indexed = { ...local, duration: 0, ...patch };
+  const refreshed = refreshSnapshot(local.id, [], [], { folders: [], sounds: [indexed] }, searchTabs, measuredPreview);
+  assert.equal(refreshed.sounds[0].duration, Object.keys(patch).length ? indexed.duration : 180,
+    "Refresh retains measured duration only for an unchanged file with an unknown indexed duration");
+  assert.equal(indexed.duration, "duration" in patch ? patch.duration : 0, "Snapshot hydration cannot mutate native input records");
+}
 const scopedTabs = [{ ...searchTabs[0], folderId: "removed-folder" }, searchTabs[1]];
 const afterRemoval = refreshSnapshot("", [], [], { folders: [], sounds: [] }, scopedTabs);
 assert.equal(afterRemoval.tabs[0].folderId, "all", "Removing the last local folder must leave a usable search scope");
@@ -235,9 +251,9 @@ let warmCallback: (() => void) | undefined;
 let warmed = 0;
 let cleared = 0;
 const warmWindow = { setTimeout: (callback: () => void, delay: number) => { assert.equal(delay, 250); warmCallback = callback; return 1; }, clearTimeout: () => { cleared++; } };
-const createWarmSelected = (host: string, selected: any) => new Function("host", "selected", "isCloudSound", "requiresProjectAudioPreparation", "conversionPolicy", "normalization", "processing", "normalizationTargetDb", "window", "prepareSound", `${warmCode}\nreturn warmSelected;`)(
+const createWarmSelected = (host: string, selected: any, playing = false, pendingPlayId: string | null = null) => new Function("host", "selected", "isCloudSound", "requiresProjectAudioPreparation", "conversionPolicy", "normalization", "processing", "normalizationTargetDb", "window", "prepareSound", "playing", "pendingPlayId", `${warmCode}\nreturn warmSelected;`)(
   host, selected, (sound: any) => sound.source === "scorpion" || sound.source === "freesound", () => true,
-  "unsupported", "preserve", DEFAULT_AUDIO_PROCESSING, -1, warmWindow, async () => { warmed++; },
+  "unsupported", "preserve", DEFAULT_AUDIO_PROCESSING, -1, warmWindow, async () => { warmed++; }, playing, pendingPlayId,
 );
 const cancelWarm = createWarmSelected("resolve", local)();
 assert.equal(typeof cancelWarm, "function");
@@ -248,7 +264,35 @@ assert.equal(cleared, 1);
 warmCallback = undefined;
 assert.equal(createWarmSelected("premiere", local)(), undefined);
 assert.equal(createWarmSelected("resolve", cloud[0])(), undefined);
-assert.equal(warmCallback, undefined, "Adobe and cloud selection must not trigger eager handoffs");
+assert.equal(createWarmSelected("resolve", local, true)(), undefined);
+assert.equal(createWarmSelected("resolve", local, false, local.id)(), undefined);
+assert.equal(warmCallback, undefined, "Adobe, cloud selection, active playback and pending playback must not trigger eager handoffs");
+const prepareSoundFunction = app.match(/const prepareSound = async[\s\S]*?\n  };/)?.[0];
+assert.ok(prepareSoundFunction);
+const prepareSoundCode = new Bun.Transpiler({ loader: "ts", target: "browser" }).transformSync(prepareSoundFunction!);
+for (const host of ["resolve", "aftereffects", "premiere"]) {
+  const cache = new Map(), preparing = new Map(), updates: any[] = [];
+  const source = { ...local, id: `preview-${host}`, extension: "mp3", path: "C:/original.mp3" };
+  const prepared = { ...source, path: "C:/prepared.wav", extension: "wav", preparedProjectPath: "project-1" };
+  let conversions = 0;
+  const prepare = new Function("host", "conversionPolicy", "normalization", "normalizationTargetDb", "selectedId", "processing", "DEFAULT_AUDIO_PROCESSING", "processingCacheKey", "getCachedProcessing", "preparingSounds", "audioNormalizationKey", "audioProcessingKey", "getHostProjectContext", "requiresProjectAudioPreparation", "isCloudSound", "updatePreparationStatus", "updateSoundRecord", "prepareAudioForHost", "sounds", "freesoundSounds", "hasAudioProcessing", "cachePreparedProcessing", "activeProjectPath", "clearPreparationStatus", "hostLabel", `${prepareSoundCode}\nreturn prepareSound;`)(
+    host, "unsupported", "preserve", -1, source.id, DEFAULT_AUDIO_PROCESSING, DEFAULT_AUDIO_PROCESSING,
+    (sound: any) => `${sound.id}|${sound.path}`, (key: string) => cache.get(key), preparing,
+    () => "preserve", () => "default", async () => ({ ok: true, projectPath: "project-1" }), () => true,
+    (sound: any) => sound.source === "freesound" || sound.source === "scorpion", () => {}, (sound: any) => updates.push(sound),
+    async () => { conversions++; return { sound: prepared }; }, [source], [], () => false,
+    (key: string, sound: any) => cache.set(key, sound), "project-1", () => {}, (value: string) => value,
+  );
+  const [first, joined] = await Promise.all([prepare(source), prepare(source)]);
+  assert.equal(first.path, prepared.path, `${host}: handoff returns the converted copy`);
+  assert.equal(joined, first, `${host}: concurrent handoffs share preparation`);
+  assert.equal(await prepare(source), first, `${host}: later handoffs reuse the cached copy`);
+  assert.equal(conversions, 1);
+  assert.ok(updates.every(sound => sound.path === source.path), `${host}: preparation cannot replace the original library/preview source`);
+  cache.clear();
+  await prepare({ ...source, source: "freesound" });
+  assert.equal(updates.at(-1).path, prepared.path, `${host}: cloud download state still receives its prepared local path`);
+}
 const ipc = await readFile(new URL("../resolve/src/main/ipc/register.ts", import.meta.url), "utf8");
 assert.ok(ipc.includes("https://api.github.com/repos/iboyshanto/SoundDesigner/releases/latest"), "Native endpoint must match the shared updater trust boundary");
 assert.ok(!ipc.includes("https://api.github.com/repos/its-niloy/SoundDesigner-Resolve/releases/latest"));

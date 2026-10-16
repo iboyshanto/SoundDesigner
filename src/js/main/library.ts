@@ -135,12 +135,12 @@ const filesystemCandidates = (nativePath: string) => {
   return extended === nativePath ? [nativePath] : [nativePath, extended];
 };
 
-const withFilesystemPath = <T>(nativePath: string, operation: (candidate: string) => T): T => {
+const withFilesystemPath = async <T>(nativePath: string, operation: (candidate: string) => Promise<T>): Promise<T> => {
   const candidates = filesystemCandidates(nativePath);
   let lastError: unknown = new Error(`The path is unavailable: ${nativePath}`);
   for (let index = 0; index < candidates.length; index += 1) {
     try {
-      return operation(candidates[index]);
+      return await operation(candidates[index]);
     } catch (error) {
       lastError = error;
     }
@@ -148,12 +148,12 @@ const withFilesystemPath = <T>(nativePath: string, operation: (candidate: string
   throw lastError;
 };
 
-const readPathStats = (nativePath: string) => withFilesystemPath(nativePath, (candidate) => fs.statSync(candidate));
-const readDirectoryEntries = (nativePath: string) => withFilesystemPath(nativePath, (candidate) => fs.readdirSync(candidate));
-const realDirectoryKey = (nativePath: string) => {
+const readPathStats = (nativePath: string) => withFilesystemPath(nativePath, (candidate) => fs.promises.stat(candidate));
+const readDirectoryEntries = (nativePath: string) => withFilesystemPath(nativePath, (candidate) => fs.promises.readdir(candidate, { withFileTypes: true }));
+const realDirectoryKey = async (nativePath: string) => {
   let resolved = nativePath;
   try {
-    resolved = withFilesystemPath(nativePath, (candidate) => fs.realpathSync(candidate));
+    resolved = await withFilesystemPath(nativePath, (candidate) => fs.promises.realpath(candidate));
   } catch (_error) {
     try { resolved = path.resolve(nativePath); } catch (_pathError) {}
   }
@@ -161,9 +161,9 @@ const realDirectoryKey = (nativePath: string) => {
   return path && path.sep === "\\" ? resolved.toLowerCase() : resolved;
 };
 
-const directoryVisitKey = (nativePath: string, rootPath: string, canonicalRoot: string) => {
+const directoryVisitKey = async (nativePath: string, rootPath: string, canonicalRoot: string) => {
   try {
-    const linkStat = withFilesystemPath(nativePath, (candidate) => fs.lstatSync(candidate));
+    const linkStat = await withFilesystemPath(nativePath, (candidate) => fs.promises.lstat(candidate));
     if (linkStat.isSymbolicLink()) return realDirectoryKey(nativePath);
   } catch (_error) {
     return realDirectoryKey(nativePath);
@@ -247,7 +247,7 @@ const soundFromMetadata = (
     modifiedAt: Number(modifiedAt) || 0,
     duration: 0,
     tags: fileTags(name),
-    waveform: makeWaveform(filePath),
+    waveform: new Float32Array(0),
     accent: folder.accent,
   };
 };
@@ -282,13 +282,13 @@ const scanFolderWithNode = async (
 ) => {
   folderPath = normalizeDialogPath(folderPath);
   if (!window.cep) throw new Error("The CEP filesystem bridge is unavailable.");
-  if (!fs || typeof fs.statSync !== "function" || typeof fs.readdirSync !== "function") {
+  if (!fs?.promises?.stat || !fs.promises.readdir) {
     throw new Error("Node filesystem access is unavailable. Check the panel manifest and restart the Adobe host.");
   }
 
   let rootStat: import("fs").Stats;
   try {
-    rootStat = readPathStats(folderPath);
+    rootStat = await readPathStats(folderPath);
   } catch (error) {
     throw new Error(`The selected folder could not be opened: ${folderNameFromPath(folderPath) || folderPath}. ${errorText(error)}`);
   }
@@ -308,7 +308,7 @@ const scanFolderWithNode = async (
     tree,
   };
   const queue: Array<{ path: string; node: LibraryTreeNode }> = [{ path: folderPath, node: tree }];
-  const canonicalRoot = realDirectoryKey(folderPath);
+  const canonicalRoot = await realDirectoryKey(folderPath);
   const sounds: SoundFile[] = [];
   const visitedDirectories: { [directoryPath: string]: boolean } = {};
   const diagnostics: ScanDiagnostics = {
@@ -339,16 +339,16 @@ const scanFolderWithNode = async (
   while (queueIndex < queue.length) {
     const current = queue[queueIndex];
     queueIndex += 1;
-    const directoryKey = directoryVisitKey(current.path, folderPath, canonicalRoot);
+    const directoryKey = await directoryVisitKey(current.path, folderPath, canonicalRoot);
     if (visitedDirectories[directoryKey]) {
       diagnostics.skippedCycles += 1;
       continue;
     }
     visitedDirectories[directoryKey] = true;
 
-    let entries: string[];
+    let entries: import("fs").Dirent[];
     try {
-      entries = readDirectoryEntries(current.path);
+      entries = await readDirectoryEntries(current.path);
     } catch (error) {
       diagnostics.unreadableDirectories += 1;
       rememberError(error);
@@ -358,46 +358,53 @@ const scanFolderWithNode = async (
       continue;
     }
 
-    for (let index = 0; index < entries.length; index += 1) {
-      const fullPath = path.join(current.path, entries[index]);
-      const extension = audioExtensionFromPath(fullPath);
-      const supportedAudioName = Boolean(AUDIO_EXTENSIONS[extension]);
-      diagnostics.entriesSeen += 1;
-      let stat: import("fs").Stats | null = null;
-      try {
-        stat = readPathStats(fullPath);
-      } catch (error) {
-        diagnostics.unreadableEntries += 1;
-        rememberError(error);
-        if (supportedAudioName) {
+    // Small batches overlap disk latency without flooding external/network drives.
+    for (let offset = 0; offset < entries.length; offset += 8) {
+      const batch = await Promise.all(entries.slice(offset, offset + 8).map(async (entry) => {
+        const fullPath = path.join(current.path, entry.name);
+        const needsStat = AUDIO_EXTENSIONS[audioExtensionFromPath(fullPath)] || (!entry.isDirectory() && !entry.isFile());
+        try {
+          return { entry, stat: needsStat ? await readPathStats(fullPath) : null, error: null as unknown };
+        } catch (error) { return { entry, stat: null, error }; }
+      }));
+      for (const { entry, stat, error } of batch) {
+        const fullPath = path.join(current.path, entry.name);
+        const extension = audioExtensionFromPath(fullPath);
+        const supportedAudioName = Boolean(AUDIO_EXTENSIONS[extension]);
+        diagnostics.entriesSeen += 1;
+        if (error) {
+          diagnostics.unreadableEntries += 1;
+          rememberError(error);
+          if (supportedAudioName) {
+            diagnostics.filesSeen += 1;
+            rememberExtension(diagnostics, extension);
+            addSound(sounds, fullPath, 0, 0, folder, current.node);
+          }
+          continue;
+        }
+
+        if (stat ? stat.isDirectory() : entry.isDirectory()) {
+          const childNode = createTreeNode(rootId, entry.name, fullPath);
+          current.node.children.push(childNode);
+          queue.push({ path: fullPath, node: childNode });
+        } else if (stat?.isFile() || entry.isFile() || supportedAudioName) {
           diagnostics.filesSeen += 1;
           rememberExtension(diagnostics, extension);
-          addSound(sounds, fullPath, 0, 0, folder, current.node);
+          addSound(
+            sounds,
+            fullPath,
+            stat?.isFile() ? stat.size : 0,
+            stat?.isFile() ? stat.mtimeMs || stat.mtime.getTime() : 0,
+            folder,
+            current.node,
+          );
         }
-        continue;
-      }
 
-      if (stat.isDirectory()) {
-        const childNode = createTreeNode(rootId, entries[index], fullPath);
-        current.node.children.push(childNode);
-        queue.push({ path: fullPath, node: childNode });
-      } else if (stat.isFile() || supportedAudioName) {
-        diagnostics.filesSeen += 1;
-        rememberExtension(diagnostics, extension);
-        addSound(
-          sounds,
-          fullPath,
-          stat.isFile() ? stat.size : 0,
-          stat.isFile() ? stat.mtimeMs || stat.mtime.getTime() : 0,
-          folder,
-          current.node,
-        );
-      }
-
-      processedEntries += 1;
-      if (processedEntries % 192 === 0) {
-        reportProgress(current.path);
-        await waitForPanelPaint();
+        processedEntries += 1;
+        if (processedEntries % 192 === 0) {
+          reportProgress(current.path);
+          await waitForPanelPaint();
+        }
       }
     }
 
@@ -520,7 +527,7 @@ const scanFolderWithCep = async (
         let size = Number(metadata.size) || 0;
         let modifiedAt = Number(new Date(metadata.mtime as string | number | Date)) || 0;
         try {
-          const nodeStat = readPathStats(fullPath);
+          const nodeStat = await readPathStats(fullPath);
           size = nodeStat.size;
           modifiedAt = nodeStat.mtimeMs || nodeStat.mtime.getTime();
         } catch (_error) {}
