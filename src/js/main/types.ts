@@ -118,6 +118,9 @@ export type SearchTab = {
   label: string;
   query: string;
   folderId: string;
+  filter?: string;
+  labelFilter?: LabelColor;
+  favoriteCollection?: string;
 };
 
 export type ToastMessage = {

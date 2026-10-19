@@ -12,7 +12,10 @@ const largeWaveform = process.env.PERFORMANCE_LARGE_WAVEFORM === "1";
 const analysisContinuity = process.env.PERFORMANCE_ANALYSIS_CONTINUITY === "1";
 const longMusic = analysisContinuity || largeWaveform || process.env.PERFORMANCE_MUSIC === "1";
 const savedFavoriteCheck = process.env.PERFORMANCE_SAVED_FAVORITE === "1";
-const playbackCheck = cachedWaveformCheck || longMusic || savedFavoriteCheck || process.env.PERFORMANCE_PLAYBACK === "1";
+const macReveal = process.env.PERFORMANCE_REVEAL_MAC === "1";
+const revealCheck = macReveal || process.env.PERFORMANCE_REVEAL === "1";
+const latencyCheck = process.env.PERFORMANCE_LATENCY === "1";
+const playbackCheck = latencyCheck || revealCheck || cachedWaveformCheck || longMusic || savedFavoriteCheck || process.env.PERFORMANCE_PLAYBACK === "1";
 const fixtureAudio = process.env.PERFORMANCE_AUDIO_FILE ? (await readFile(process.env.PERFORMANCE_AUDIO_FILE)).toString("base64") : null;
 const results = [];
 try {
@@ -35,14 +38,14 @@ try {
     if (mode === "adobe") {
       await page.route(/\/hosts\/adobe\/platform\.ts(?:\?.*)?$/, route => route.fulfill({ contentType: "text/javascript", body: "export const createAdobePlatform = () => window.__performancePlatform;" }));
     }
-    await page.addInitScript(({ mode, baseline, soundCount, compactIndex, playbackCheck, longMusic, largeWaveform, savedFavoriteCheck, fixtureAudio, cachedWaveformCheck, slowStartup, analysisContinuity }) => {
+    await page.addInitScript(({ mode, baseline, soundCount, compactIndex, playbackCheck, longMusic, largeWaveform, savedFavoriteCheck, fixtureAudio, cachedWaveformCheck, slowStartup, analysisContinuity, revealCheck, macReveal, latencyCheck }) => {
       const ok = data => ({ ok: true, data });
       const noEvents = () => () => {};
       const count = soundCount;
       const sounds = Array.from({ length: count }, (_, index) => ({
         id: `file-${index}`, folderId: "folder-perf", directoryId: "folder-perf",
         name: `${longMusic ? "Music " : ""}Whoosh ${String(index).padStart(5, "0")} Group${index % 20}`, path: `C:/Performance/${index}.wav`,
-        size: 16044, modifiedAt: 1, duration: playbackCheck ? 0 : 1, extension: "wav", tags: ["whoosh"],
+        size: 16044, modifiedAt: 1, duration: latencyCheck ? (index % 2 ? 0 : 1) : playbackCheck ? 0 : 1, extension: "wav", tags: ["whoosh"],
         waveform: compactIndex ? [] : Array(96).fill(0.4), favorite: index % 5 === 0,
       }));
       const metadata = { version: 1, updatedAt: 1, folders: {}, sounds: {},
@@ -53,6 +56,21 @@ try {
         path: "C:/Performance/saved.wav", extension: "wav", size: 16044, modifiedAt: 1, duration: 0, tags: [], accent: "graphite",
       } };
       const tree = { id: "folder-perf", rootId: "folder-perf", name: "Performance", path: "C:/Performance", directFileCount: count, totalFileCount: count, children: [] };
+      if (revealCheck) {
+        const sound = sounds[count - 5];
+        sound.originalPath = macReveal ? "/Volumes/Original SFX/Cafe\u0301/音 Hit\\Reverse.wav" : "C:/Original Library/source ' & (mix).wav";
+        if (macReveal) {
+          const parentPath = "/Volumes/SFX Library/Cafe\u0301";
+          sound.path = `${parentPath}/Hits\\FX/prepared.wav`;
+          sound.directoryId = "mac-leaf";
+          tree.directFileCount--;
+          tree.children.push({ id: "mac-parent", rootId: tree.id, name: "Café", path: parentPath, directFileCount: 0, totalFileCount: 1, children: [
+            { id: "mac-leaf", rootId: tree.id, name: "Hits\\FX", path: `${parentPath}/Hits\\FX`, directFileCount: 1, totalFileCount: 1, children: [] },
+          ] });
+        }
+        const key = `file:${macReveal ? sound.path.normalize("NFC") : sound.path.toLowerCase()}`;
+        metadata.sounds[key] = { ...metadata.sounds[key], favorite: true, labelColor: "purple" };
+      }
       const snapshot = { updatedAt: 1, sounds, folders: [{ id: tree.id, name: tree.name, path: tree.path, indexedAt: 1, fileCount: count, tree }] };
       window.__performanceReplaceSelectedFile = () => {
         const name = document.querySelector(".sound-row.is-selected .sound-title-line strong")?.textContent;
@@ -130,6 +148,7 @@ try {
         }
       }
       if (fixtureAudio) wav = Uint8Array.from(atob(fixtureAudio), character => character.charCodeAt(0));
+      if (latencyCheck) window.__latencyBytes = Array.from(wav);
       for (const sound of sounds) sound.size = wav.length;
       if (cachedWaveformCheck) {
         for (const index of [0, 2, 3]) {
@@ -148,9 +167,19 @@ try {
         const NativeAudio = window.Audio;
         window.Audio = class extends NativeAudio {
           constructor(source) {
-            super(source?.startsWith("file:") || source?.startsWith("sounddesigner:") ? url : source);
+            super(source?.startsWith("file:") || source?.startsWith("sounddesigner:") ? window.__latencyHeldUrl || url : source);
             window.__performanceStats.audioSources++;
             window.__performanceAudio = this;
+            this.addEventListener("playing", () => {
+              if (window.__latencySample?.audio === this) window.__latencySample.playingMs = performance.now() - window.__latencySample.at;
+            });
+          }
+          play() {
+            if (window.__latencySample) {
+              window.__latencySample.audio = this;
+              window.__latencySample.requestMs = performance.now() - window.__latencySample.at;
+            }
+            return super.play();
           }
         };
       }
@@ -167,6 +196,7 @@ try {
       window.__performanceHoldReads = () => { holdReads = true; };
       window.__performanceReleaseReads = () => { holdReads = false; for (const release of heldReads.splice(0)) release(); };
       const audio = { readFile: async filePath => {
+        if (window.__latencySample && window.__latencySample.playingMs === undefined) window.__latencySample.readBeforePlaying = true;
         window.__performanceStats.reads.push(filePath);
         if (holdReads) await new Promise(resolve => heldReads.push(resolve));
         return ok(wav.slice());
@@ -190,6 +220,10 @@ try {
         return ok(structuredClone(snapshot));
       }, setSoundLabel: async () => ok(snapshot), onScanProgress: noEvents };
       const runtime = { setAlwaysOnTop: async value => ok({ alwaysOnTop: value }), getLatestRelease: async () => ok({ notModified: false, release: { tag_name: "v1.0.4", html_url: "https://github.com/iboyshanto/SoundDesigner/releases/tag/v1.0.4", assets: [] } }), registerKeyEventsInterest: () => {} };
+      runtime.revealFile = async filePath => {
+        window.__performanceStats.revealedPath = filePath;
+        return window.__performanceRejectReveal ? { ok: false, error: { code: "SOURCE_UNAVAILABLE", message: "Fixture source drive is disconnected" } } : ok({ revealed: true });
+      };
       window.soundDesigner = { storage, library, audio, runtime, resolve: { getContext: async () => ({ ok: false, error: { code: "NO_PROJECT", message: "No project in browser fixture" } }) }, cloud: { onDownloadProgress: noEvents } };
       window.__performancePlatform = {
         mode: "adobe", host: "aftereffects", initialize: () => {}, storage, library, audio, runtime,
@@ -198,8 +232,52 @@ try {
         updates: { getLatestRelease: runtime.getLatestRelease },
         cloud: { onDownloadProgress: noEvents },
       };
-    }, { mode, baseline, soundCount, compactIndex, playbackCheck, longMusic, largeWaveform, savedFavoriteCheck, fixtureAudio, cachedWaveformCheck, slowStartup, analysisContinuity });
+    }, { mode, baseline, soundCount, compactIndex, playbackCheck, longMusic, largeWaveform, savedFavoriteCheck, fixtureAudio, cachedWaveformCheck, slowStartup, analysisContinuity, revealCheck, macReveal, latencyCheck });
     await page.goto(mode === "adobe" ? "http://127.0.0.1:3000/main/" : process.env.PERFORMANCE_RESOLVE_URL || "http://127.0.0.1:3002/");
+    if (revealCheck) {
+      await page.locator(".sound-row").first().waitFor();
+      const search = page.getByRole("textbox", { name: "Sound search", exact: true });
+      await search.fill(String(soundCount - 5).padStart(5, "0"));
+      await page.getByRole("group", { name: "Sound filters", exact: true }).getByRole("button", { name: /Favorites/ }).click();
+      await page.getByRole("button", { name: "Browse options", exact: true }).click();
+      await page.getByRole("button", { name: /^Filter by color label:/ }).click();
+      await page.getByRole("button", { name: "Set Purple label", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("textbox", { name: "Search library folders", exact: true }).fill("hidden-folder-filter");
+      const target = page.locator(`[data-sound-id="file-${soundCount - 5}"]`);
+      await target.click({ button: "right" });
+      const menu = page.getByRole("menu");
+      await menu.getByRole("menuitem", { name: "Reveal in library", exact: true }).waitFor();
+      assert.equal(await menu.getByRole("menuitem", { name: "Reveal in the source folder", exact: true }).isEnabled(), true);
+      if (process.env.PERFORMANCE_SCREENSHOT) await menu.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT });
+      await menu.getByRole("menuitem", { name: "Reveal in library", exact: true }).click();
+      assert.equal(await search.inputValue(), "");
+      assert.equal(await page.getByRole("textbox", { name: "Search library folders", exact: true }).inputValue(), "");
+      assert.equal(await page.getByRole("group", { name: "Sound filters", exact: true }).getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"), "true");
+      await target.waitFor();
+      assert.ok((await page.locator(".app-shell").getAttribute("class")).includes("sidebar-open"));
+      assert.equal(await page.locator(".library-tree-row.is-selected").count(), 1);
+      if (macReveal) assert.ok((await page.locator(".library-tree-row.is-selected").getAttribute("data-library-node")).includes("mac-leaf"), `${mode}: reveal expands and selects the nested Mac folder`);
+      assert.ok((await target.getAttribute("class")).includes("is-selected"));
+      assert.equal(await target.evaluate(element => document.activeElement === element), true, `${mode}: the revealed sound is scrolled into view and focused after virtualizing a large library`);
+      assert.ok(await page.locator(".sound-row").count() < 100);
+      await target.click({ button: "right" });
+      await menu.getByRole("menuitem", { name: "Reveal in the source folder", exact: true }).click();
+      assert.equal(await page.evaluate(() => window.__performanceStats.revealedPath), macReveal ? "/Volumes/Original SFX/Cafe\u0301/音 Hit\\Reverse.wav" : "C:/Original Library/source ' & (mix).wav", `${mode}: reveal uses the exact original file path instead of its prepared copy`);
+      await page.evaluate(() => { window.__performanceRejectReveal = true; });
+      await target.click({ button: "right" });
+      await menu.getByRole("menuitem", { name: "Reveal in the source folder", exact: true }).click();
+      await page.locator(".toast", { hasText: "Fixture source drive is disconnected" }).waitFor();
+      await page.setViewportSize({ width: 400, height: 360 });
+      await search.fill(String(soundCount - 5).padStart(5, "0"));
+      await target.click({ button: "right" });
+      const bounds = await menu.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 400 && bounds.y + bounds.height <= 360, `${mode}: the taller context menu stays inside compact panels`);
+      assert.deepEqual(errors, []);
+      results.push({ mode, sounds: soundCount, macPaths: macReveal, revealInLibrary: true, originalSourcePath: true, disconnectedDriveError: true });
+      await page.close();
+      continue;
+    }
     if (slowStartup) {
       const search = page.getByRole("textbox", { name: "Sound search", exact: true });
       await search.fill("Group7");
@@ -217,6 +295,61 @@ try {
     const startupMs = await page.evaluate(() => performance.now() - window.__performanceStats.startedAt);
     const maxRows = await page.locator(".sound-row").count();
     assert.ok(maxRows < 80, `${mode}: 10,000 results must stay virtualized`);
+    if (latencyCheck) {
+      await page.evaluate(() => window.__performanceHidden(true));
+      const samples = [];
+      for (const index of [0, 1, 2, 0]) {
+        await page.evaluate(index => {
+          window.__latencySample = { at: performance.now() };
+          document.querySelectorAll(".sound-row")[index].querySelector(".row-play").click();
+        }, index);
+        await page.waitForFunction(() => window.__latencySample.playingMs !== undefined);
+        samples.push(await page.evaluate(() => {
+          const { at, audio, ...sample } = window.__latencySample;
+          window.__latencySample = null;
+          return sample;
+        }));
+      }
+      console.log(JSON.stringify({ mode, latency: samples }));
+      assert.ok(samples.every(sample => !sample.readBeforePlaying), `${mode}: waveform reads must wait until playback is actually running`);
+      assert.ok(samples.every(sample => sample.requestMs < 100), `${mode}: Play is requested promptly even with ${soundCount} sounds`);
+      const heldUrl = new URL("/__latency-held.wav", page.url()).href;
+      const bytes = Buffer.from(await page.evaluate(() => window.__latencyBytes));
+      let releaseMedia;
+      const mediaReady = new Promise(resolve => { releaseMedia = resolve; });
+      let markRequested;
+      const requested = new Promise(resolve => { markRequested = resolve; });
+      await page.route(heldUrl, async route => {
+        markRequested();
+        await mediaReady;
+        await route.fulfill({ contentType: "audio/wav", body: bytes }).catch(() => {});
+      });
+      const reads = await page.evaluate(heldUrl => {
+        window.__latencyHeldUrl = heldUrl;
+        document.querySelectorAll(".sound-row")[3].querySelector(".row-play").click();
+        return window.__performanceStats.reads.length;
+      }, heldUrl);
+      await requested;
+      await page.waitForTimeout(200);
+      assert.equal(await page.evaluate(() => window.__performanceStats.reads.length), reads, `${mode}: slow media must not compete with waveform reads while buffering`);
+      await page.getByRole("button", { name: "Stop and return to start", exact: true }).click();
+      releaseMedia();
+      await page.waitForTimeout(200);
+      assert.equal(await page.evaluate(() => window.__performanceAudio.paused), true, `${mode}: cancelling a buffered play must not resume when data arrives`);
+      assert.equal(await page.locator(".toast--error").count(), 0, `${mode}: an intentionally cancelled play is not an error`);
+      await page.evaluate(() => { window.__latencyHeldUrl = null; document.querySelectorAll(".sound-row")[4].querySelector(".row-play").click(); });
+      await page.waitForFunction(() => window.__performanceAudio.currentTime > 0);
+      await page.evaluate(() => {
+        document.querySelectorAll(".sound-row")[5].querySelector(".row-play").click();
+        document.querySelectorAll(".sound-row")[6].querySelector(".row-play").click();
+      });
+      await page.waitForFunction(() => document.querySelector(".sound-row.is-selected")?.dataset.soundId === "file-6" && window.__performanceAudio.currentTime > 0);
+      assert.equal(await page.locator(".toast--error").count(), 0, `${mode}: rapid selection must not report retired play failures`);
+      assert.deepEqual(errors, []);
+      results.push({ mode, sounds: soundCount, latency: samples, bufferingCancellation: true, rapidSwitch: true });
+      await page.close();
+      continue;
+    }
     if (analysisContinuity) {
       await page.evaluate(() => window.__performanceHidden(true));
       await page.locator(".sound-row").first().locator(".row-play").click();
@@ -489,7 +622,29 @@ try {
       }
       await page.getByRole("tab", { name: "Group7", exact: true }).click();
       assert.equal(await page.getByRole("textbox", { name: "Sound search", exact: true }).inputValue(), "Group7");
+      const filters = page.getByRole("group", { name: "Sound filters", exact: true });
+      assert.equal(await filters.getByRole("button", { name: /Favorites/ }).getAttribute("aria-pressed"), "true", `${mode}: the previous tab retains its Favorites filter`);
+      await filters.getByRole("button", { name: "All", exact: true }).click();
       assert.equal(await page.locator(".library-tree-row.is-selected").count(), 1, `${mode}: the previous tab retains its folder scope`);
+      await filters.getByRole("button", { name: /Favorites/ }).click();
+      await page.getByRole("tab", { name: "All sounds", exact: true }).first().click();
+      assert.equal(await filters.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"), "true", `${mode}: returning to a fresh tab cannot inherit Favorites from another tab`);
+      await page.getByRole("tab", { name: "Group7", exact: true }).click();
+      assert.equal(await filters.getByRole("button", { name: /Favorites/ }).getAttribute("aria-pressed"), "true", `${mode}: switching back restores the original tab's Favorites filter`);
+      await page.getByRole("button", { name: "Close Group7 search", exact: true }).click();
+      assert.equal(await filters.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"), "true", `${mode}: closing the active Favorites tab restores the adjacent tab's filter`);
+      await page.getByRole("button", { name: "Open a new search tab", exact: true }).click();
+      await page.setViewportSize({ width: 400, height: 700 });
+      const compactFilters = page.getByRole("combobox", { name: "Sound filters", exact: true });
+      await compactFilters.selectOption("favorites");
+      await page.getByRole("tab", { name: "All sounds", exact: true }).first().click();
+      assert.equal(await compactFilters.inputValue(), "all", `${mode}: compact filters are isolated between tabs`);
+      await page.getByRole("tab", { name: "All sounds", exact: true }).last().click();
+      assert.equal(await compactFilters.inputValue(), "favorites", `${mode}: compact Favorites is restored only in its own tab`);
+      await compactFilters.selectOption("one-shot");
+      await page.getByRole("button", { name: "Open a new search tab", exact: true }).click();
+      assert.equal(await compactFilters.inputValue(), "all", `${mode}: a new compact tab defaults to All instead of inheriting One shots`);
+      await page.setViewportSize({ width: 1000, height: 700 });
     }
     if (savedFavoriteCheck) {
       await page.getByRole("textbox", { name: "Sound search", exact: true }).fill("");

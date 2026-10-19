@@ -15,6 +15,9 @@
     onColor,
     onTogglePinned,
     onEdit,
+    showRevealActions = false,
+    onRevealInLibrary,
+    onRevealSourceFolder,
     onClose,
   }: {
     open: boolean;
@@ -28,6 +31,9 @@
     onColor: (color?: LabelColor) => void;
     onTogglePinned?: () => void;
     onEdit?: () => void;
+    showRevealActions?: boolean;
+    onRevealInLibrary?: () => void;
+    onRevealSourceFolder?: () => void;
     onClose: () => void;
   } = $props();
 
@@ -78,6 +84,11 @@
     {/if}
     {#if canPin || canEdit}
       <span class="item-context-divider"></span>
+    {/if}
+    {#if showRevealActions}
+      <span class="item-context-divider"></span>
+      <button class="item-context-action" disabled={!onRevealInLibrary} onclick={() => { onClose(); onRevealInLibrary?.(); }} role="menuitem" type="button"><Icon name="library" size={14} /><span>Reveal in library</span></button>
+      <button class="item-context-action" disabled={!onRevealSourceFolder} onclick={() => { onClose(); onRevealSourceFolder?.(); }} role="menuitem" type="button"><Icon name="folder" size={14} /><span>Reveal in the source folder</span></button>
     {/if}
     {#if canPin}
       <button class="item-context-action" onclick={togglePinned} role="menuitem" type="button"><Icon name="pin" size={14} /><span>{pinned ? "Unpin from top" : "Pin to top"}</span></button>

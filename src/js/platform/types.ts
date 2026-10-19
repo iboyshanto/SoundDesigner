@@ -63,6 +63,7 @@ export interface SoundDesignerPlatform {
   runtime: {
     setAlwaysOnTop?(value: boolean): Promise<PlatformResult<{ alwaysOnTop: boolean }>>;
     openExternal(url: string): Promise<PlatformResult<{ opened: true }>>;
+    revealFile?(filePath: string): Promise<PlatformResult<{ revealed: true }>>;
     registerKeyEventsInterest(events: { keyCode: number; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; metaKey?: boolean }[]): void;
   };
   storage: {

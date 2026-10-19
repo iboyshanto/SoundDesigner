@@ -55,6 +55,7 @@ export RESOLVE_TARGET_ARCH=arm64
 bun install --frozen-lockfile
 bun run check && bun run check:resolve && bun run test:resolve
 bun run test:audio && bun run test:search-tabs
+bun scripts/reveal-file-smoke.ts
 bun run build:adobe && bun run build:resolve
 shasum -a 256 "$RESOLVE_WORKFLOW_NODE"
 ```
@@ -64,6 +65,7 @@ Do not set `ALLOW_MISSING_NATIVE=1` for native acceptance. Before development in
 Record native results separately for each architecture claimed:
 
 - Verify shared UI/preload/addon loading, cloud networking, waveform, preview and settings persistence.
+- In both hosts, check both sound-menu reveal actions using right-click and Mac Control-click: reveal from search/Favorites/color filters into the expanded library folder, then reveal the original file in Finder. Include external volumes, spaces, quotes, decomposed Unicode, case-sensitive names and literal backslashes; unavailable files/drives or denied permissions must show an error. Opening the menu and revealing undownloaded cloud sounds must not start a download or conversion.
 - Select the same portable root in both hosts; verify settings, libraries, favorites, labels, pins and memories in both directions. Test unavailable/read-only/external volumes, permissions, Unicode names, case-sensitive APFS, concurrent writes and interrupted root copying.
 - Drag original WAV, converted audio, FX-rendered audio, segments and Assistant audio into Media Pool and timeline. Verify the non-empty drag image, intended audio/name, duplicates and measured cold/warm latency.
 - Test mono/stereo insertion, Fairlight-track placement, absolute/drop-frame timing, project switching, stale requests, cancellation and import-folder restoration. Verify Adobe handoff and playback/FX too.

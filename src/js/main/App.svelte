@@ -29,7 +29,7 @@ import { isCloudSound } from "./cloudLibrary";
   import { audioNormalizationKey, audioProcessingKey, DEFAULT_AUDIO_PROCESSING, hasAudioProcessing, normalizeAudioProcessing, normalizeTargetDb } from "./audioEffects";
   import { searchSoundSources, loadCloudEnabled, saveCloudEnabled, resolveCloudPreview } from "./cloudLibrary";
   import { prepareAudioForHost, prepareAudioSegmentForHost, requiresProjectAudioPreparation } from "./projectAudio";
-  import { createLibraryTabs, createSearchTab, searchTabLabel, updateSearchTabFolder, updateSearchTabQuery } from "./searchTabs";
+  import { createLibraryTabs, createSearchTab, searchTabLabel, updateSearchTabFilters, updateSearchTabFolder, updateSearchTabQuery } from "./searchTabs";
   import { checkForUpdates, dismissUpdate, INSTALLED_VERSION, isUpdateDismissed, type UpdateState } from "./updater";
   import { labelColorOrder } from "./labels";
   import { flushLibraryMetadata, hydrateLibraryMetadata, loadPortableLibraryMetadata, saveFolderMetadata, saveSoundMetadata, loadFavoriteCollections, saveFavoriteCollections, loadCloudFavorites, type FavoriteCollection } from "./libraryMetadata";
@@ -297,14 +297,14 @@ import { isCloudSound } from "./cloudLibrary";
   let freesoundHasNext = $state(false);
   let freesoundRefreshNonce = $state(0);
   let selectedId = $state(browserDemoSound?.id || "");
+  let librarySidebar = $state<{ revealFolder: (nodeId: string) => Promise<void> } | null>(null);
   let folderQuery = $state("");
   let tabs = $state<SearchTab[]>(createLibraryTabs());
   let activeTabId = $state("search-library");
-  let filter = $state("all");
   let sortMode = $state<SortMode>("relevance");
-  let labelFilter = $state<LabelColor | undefined>(undefined);
   let compactResults = $state(true);
   let playing = $state(false);
+  let playbackStarting = $state(false);
   let progress = $state(0);
   let processing = $state<AudioProcessingSettings>({ ...DEFAULT_AUDIO_PROCESSING });
   let processingPreviewUrl = $state("");
@@ -333,7 +333,6 @@ import { isCloudSound } from "./cloudLibrary";
   let tileSize = $state(Math.max(120, Math.min(240, Number(browsePreference("tile-size", "160")) || 160)));
   let hoverPreview = $state(browsePreference("hover", "false") === "true");
   let collections = $state<FavoriteCollection[]>([]);
-  let favoriteCollection = $state("all");
   let favoriteEditing = $state<SoundFile | null>(null);
   let savedCloudFavorites = $state.raw<SoundFile[]>([]);
   onMount(() => afterPanelPaint(() => {
@@ -550,6 +549,9 @@ import { isCloudSound } from "./cloudLibrary";
     hydrateLibraryMetadata([], nextSounds).sounds.map(mergeFreesoundSessionState);
 
   let activeTab = $derived(tabs.find((tab) => tab.id === activeTabId) || tabs[0]);
+  let filter = $derived(activeTab?.filter || "all");
+  let labelFilter = $derived(activeTab?.labelFilter);
+  let favoriteCollection = $derived(activeTab?.favoriteCollection || "all");
   let selectedFolder = $derived(activeTab?.folderId || "all");
   let folderNodesById = $derived.by(() => {
     const nodes = new Map<string, LibraryFolder["tree"]>();
@@ -575,6 +577,9 @@ import { isCloudSound } from "./cloudLibrary";
   });
   const setActiveTabFolder = (folderId: string) => {
     tabs = updateSearchTabFolder(tabs, activeTabId, folderId, folderNameForId);
+  };
+  const setActiveTabFilters = (filters: Pick<SearchTab, "filter" | "labelFilter" | "favoriteCollection">) => {
+    tabs = updateSearchTabFilters(tabs, activeTabId, filters);
   };
   let cloudSourceActive = $derived((selectedFolder === "all" || filter === "favorites") && (cloudLibraryEnabled || (freesoundLibraryEnabled && freesoundSourceEnabled)));
   let selected = $derived(sounds.find((sound) => sound.id === selectedId) || freesoundSounds.find((sound) => sound.id === selectedId) || savedCloudFavorites.find(sound => sound.id === selectedId) || null);
@@ -683,7 +688,7 @@ import { isCloudSound } from "./cloudLibrary";
     if (waveformAnalysisTimer || waveformAnalysisBusy || !waveformAnalysisQueue.length) return;
     waveformAnalysisTimer = window.setTimeout(async () => {
       waveformAnalysisTimer = 0;
-      if (document.hidden || isIndexing || playing) return;
+      if (document.hidden || isIndexing || playing || playbackStarting) return;
       const sound = waveformAnalysisQueue.shift();
       if (!sound) return;
       if (sound.waveformReal || sound.id === selectedId) {
@@ -692,12 +697,12 @@ import { isCloudSound } from "./cloudLibrary";
       }
       waveformAnalysisBusy = true;
       try {
-        const stillVisible = () => !document.hidden && !isIndexing && !playing && waveformAnalysisVisibleIds.has(sound.id);
+        const stillVisible = () => !document.hidden && !isIndexing && !playing && !playbackStarting && waveformAnalysisVisibleIds.has(sound.id);
         const channels = await decodeAudioWaveformChannels(sound.path, sound.size, sound.modifiedAt, sound.duration, stillVisible);
         if (stillVisible()) commitRealWaveform(sound, channels);
       } finally {
         waveformAnalysisBusy = false;
-        if (!document.hidden && !isIndexing && !playing) scheduleWaveformAnalysis(650);
+        if (!document.hidden && !isIndexing && !playing && !playbackStarting) scheduleWaveformAnalysis(650);
       }
     }, delay);
   };
@@ -707,11 +712,11 @@ import { isCloudSound } from "./cloudLibrary";
     waveformAnalysisQueue = candidates.filter(sound => sound.path && !isCloudSound(sound) && !sound.waveformReal
       && canAnalyzeWaveform(sound.size, sound.duration));
     waveformAnalysisVisibleIds = new Set(waveformAnalysisQueue.map(sound => sound.id));
-    if ((document.hidden || isIndexing || playing || !waveformAnalysisQueue.length) && waveformAnalysisTimer) {
+    if ((document.hidden || isIndexing || playing || playbackStarting || !waveformAnalysisQueue.length) && waveformAnalysisTimer) {
       window.clearTimeout(waveformAnalysisTimer);
       waveformAnalysisTimer = 0;
     }
-    if (!document.hidden && !isIndexing && !playing) scheduleWaveformAnalysis(120);
+    if (!document.hidden && !isIndexing && !playing && !playbackStarting) scheduleWaveformAnalysis(120);
   };
 
   const setLibraryWidth = (value: number, persist = false) => {
@@ -899,7 +904,11 @@ import { isCloudSound } from "./cloudLibrary";
       }
     }
     if (audioUsesProcessedPreview && audio.currentTime >= audio.duration - 0.01) audio.currentTime = 0;
-    audio.play().catch(() => {
+    const requestedAudio = audio;
+    playbackStarting = true;
+    requestedAudio.play().catch(() => {
+      if (audio !== requestedAudio || !playbackStarting) return;
+      playbackStarting = false;
       playing = false;
       notify("error", "Audio preview could not start.");
     });
@@ -907,6 +916,7 @@ import { isCloudSound } from "./cloudLibrary";
 
   const stopPlayback = () => {
     stopHover();
+    playbackStarting = false;
     if (audio) {
       audio.pause();
       audio.currentTime = audioUsesProcessedPreview ? 0 : segmentSelection?.start || 0;
@@ -965,6 +975,8 @@ import { isCloudSound } from "./cloudLibrary";
     if (untrack(() => previewChannels.length) > 0) { waveformChannelsLoading = false; return; }
     waveformChannelsLoading = Boolean(current?.path || current?.previewUrl);
     if (!current?.path && !current?.previewUrl) return;
+    // Give the media element first access to the file and decoder while it starts.
+    if (playbackStarting) return;
     // HTML audio discovers duration without decoding an entire music track into PCM.
     if (!(current.duration > 0)) return;
     let cancelled = false;
@@ -1000,7 +1012,7 @@ import { isCloudSound } from "./cloudLibrary";
     };
   });
   $effect(() => {
-    if (!playing) untrack(() => { if (!pendingPlayId) flushWaveformCommits(); });
+    if (!playing && !playbackStarting) untrack(() => { if (!pendingPlayId) flushWaveformCommits(); });
   });
   $effect(() => {
     // Searches and folder/filter changes begin at the top, matching the existing list behavior.
@@ -1019,6 +1031,7 @@ import { isCloudSound } from "./cloudLibrary";
     const visibleLocalSounds = renderedSounds.filter((sound) => !isCloudSound(sound));
     isIndexing;
     playing;
+    playbackStarting;
     selectedId;
     untrack(() => enqueueWaveformAnalysis(visibleLocalSounds));
   });
@@ -1241,7 +1254,7 @@ import { isCloudSound } from "./cloudLibrary";
     const startPendingPreview = () => {
       if (currentSelected && pendingPlayId === currentSelected.id) {
         pendingPlayId = null;
-        window.setTimeout(togglePlay, 0);
+        untrack(togglePlay);
       }
     };
     const previewSource = renderedPreviewUrl || sourceUrl;
@@ -1304,7 +1317,7 @@ import { isCloudSound } from "./cloudLibrary";
     const startPlaybackFrame = () => {
       if (!playbackFrame) playbackFrame = window.requestAnimationFrame(updatePlaybackFrame);
     };
-    const onLoadedMetadata = () => {
+    const updateDuration = () => {
       if (
         currentSelected
         &&
@@ -1316,8 +1329,11 @@ import { isCloudSound } from "./cloudLibrary";
         const latest = untrack(() => sounds.find(sound => sound.id === currentSelected.id)
           || freesoundSounds.find(sound => sound.id === currentSelected.id)
           || savedCloudFavorites.find(sound => sound.id === currentSelected.id));
-        if (latest) updateSoundRecord({ ...latest, duration: nextAudio.duration });
+        if (latest && latest.duration !== nextAudio.duration) updateSoundRecord({ ...latest, duration: nextAudio.duration });
       }
+    };
+    const onLoadedMetadata = () => {
+      if (!playbackStarting) updateDuration();
       if (!soundChanged && retainedProgress > 0 && Number.isFinite(nextAudio.duration) && nextAudio.duration > 0) {
         if (activePreviewScope && currentSelected?.duration) {
           const sourceTime = retainedProgress * currentSelected.duration;
@@ -1326,8 +1342,11 @@ import { isCloudSound } from "./cloudLibrary";
         } else nextAudio.currentTime = Math.max(0, Math.min(nextAudio.duration, retainedProgress * nextAudio.duration));
       }
       if (shouldResume && audio === nextAudio) {
+        playbackStarting = true;
         nextAudio.play().catch(() => {
-          if (audio === nextAudio) playing = false;
+          if (audio !== nextAudio || !playbackStarting) return;
+          playbackStarting = false;
+          playing = false;
           notify("error", "Audio preview could not resume after updating effects.");
         });
       }
@@ -1337,8 +1356,15 @@ import { isCloudSound } from "./cloudLibrary";
       playing = true;
       startPlaybackFrame();
     };
+    const onPlaying = () => {
+      if (audio !== nextAudio) return;
+      playbackStarting = false;
+      updateDuration();
+    };
     const onPause = () => {
       if (audio !== nextAudio) return;
+      playbackStarting = false;
+      updateDuration();
       stopPlaybackFrame();
       if (!nextAudio.ended) playing = false;
     };
@@ -1361,6 +1387,7 @@ import { isCloudSound } from "./cloudLibrary";
     };
     const onError = () => {
       if (audio !== nextAudio) return;
+      playbackStarting = false;
       playing = false;
       waveformChannelsLoading = false;
       if (!nextAudio.paused || nextAudio.currentTime > 0) return;
@@ -1368,6 +1395,7 @@ import { isCloudSound } from "./cloudLibrary";
     };
     nextAudio.addEventListener("timeupdate", onTimeUpdate);
     nextAudio.addEventListener("play", onPlay);
+    nextAudio.addEventListener("playing", onPlaying);
     nextAudio.addEventListener("pause", onPause);
     nextAudio.addEventListener("loadedmetadata", onLoadedMetadata);
     nextAudio.addEventListener("ended", onEnded);
@@ -1378,6 +1406,7 @@ import { isCloudSound } from "./cloudLibrary";
     return () => {
       nextAudio.removeEventListener("timeupdate", onTimeUpdate);
       nextAudio.removeEventListener("play", onPlay);
+      nextAudio.removeEventListener("playing", onPlaying);
       nextAudio.removeEventListener("pause", onPause);
       nextAudio.removeEventListener("loadedmetadata", onLoadedMetadata);
       nextAudio.removeEventListener("ended", onEnded);
@@ -1390,6 +1419,7 @@ import { isCloudSound } from "./cloudLibrary";
       nextAudio.pause();
       if (audio === nextAudio) {
         audio = null;
+        playbackStarting = false;
         audioPreviewScope = null;
         audioUsesProcessedPreview = false;
       }
@@ -1675,6 +1705,7 @@ import { isCloudSound } from "./cloudLibrary";
       const audioIsPlaying = Boolean(audio && !audio.paused);
       if (!playing && !audioIsPlaying) return;
       pendingPlayId = null;
+      playbackStarting = false;
       audio?.pause();
       playing = false;
     };
@@ -1930,6 +1961,11 @@ import { isCloudSound } from "./cloudLibrary";
     try { localStorage.setItem(SIDEBAR_PIN_STORAGE_KEY, String(sidebarPinned)); } catch (_) { /* Storage may be unavailable in CEP. */ }
   };
 
+  const toggleLibraryDrawer = () => {
+    if (sidebarPinned) toggleSidebarPin();
+    sidebarOpen = !sidebarOpen;
+  };
+
   const moveSelection = (direction: number) => {
     if (!visibleSounds.length) return;
     const currentIndex = visibleSounds.findIndex((sound) => sound.id === selectedId);
@@ -1944,6 +1980,37 @@ import { isCloudSound } from "./cloudLibrary";
       savedCloudFavorites = savedCloudFavorites.map(sound => sound.id === nextSound.id ? nextSound : sound);
     } else {
       sounds = sounds.map((sound) => sound.id === nextSound.id ? nextSound : sound);
+    }
+  };
+
+  const revealSoundInLibrary = async (sound: SoundFile) => {
+    const nodeId = folderNodesById.has(sound.directoryId) ? sound.directoryId : sound.folderId;
+    if (!librarySidebar || isCloudSound(sound) || !folderNodesById.has(nodeId)) return;
+    updateSearchQuery("");
+    setActiveTabFilters({ filter: "all", labelFilter: undefined, favoriteCollection: "all" });
+    await librarySidebar.revealFolder(nodeId);
+    await tick();
+    const index = visibleSounds.findIndex(item => item.id === sound.id);
+    if (index < 0) return;
+    selectedId = sound.id;
+    resultsScrollTop = Math.floor(index / gridColumns) * virtualRowHeight;
+    resultsList?.scrollTo({ top: resultsScrollTop });
+    await tick();
+    const row = Array.from(resultsList?.querySelectorAll<HTMLElement>(".sound-row") || [])
+      .find(element => element.dataset.soundId === sound.id);
+    row?.scrollIntoView({ block: "nearest" });
+    row?.focus({ preventScroll: true });
+  };
+
+  const revealSoundSource = async (sound: SoundFile) => {
+    const sourcePath = sound.originalPath || sound.path;
+    const revealFile = platform().runtime.revealFile;
+    if (!sourcePath || !revealFile) return;
+    try {
+      const result = await revealFile(sourcePath);
+      if (!result.ok) notify("error", result.error.message);
+    } catch (_error) {
+      notify("error", "The source file could not be revealed. Check that its drive is connected.");
     }
   };
 
@@ -2135,7 +2202,7 @@ import { isCloudSound } from "./cloudLibrary";
   // Cloud downloads still start only on an explicit handoff.
   $effect(() => {
     const current = selected;
-    if (host !== "resolve" || playing || pendingPlayId || !current?.path || isCloudSound(current)) return;
+    if (host !== "resolve" || playing || playbackStarting || pendingPlayId || !current?.path || isCloudSound(current)) return;
     if (current.extension.toLowerCase() === "wav" && !requiresProjectAudioPreparation(current, conversionPolicy, normalization, processing, normalizationTargetDb)) return;
     const timer = window.setTimeout(() => { void prepareSound(current).catch(() => undefined); }, 250);
     return () => window.clearTimeout(timer);
@@ -2410,9 +2477,6 @@ import { isCloudSound } from "./cloudLibrary";
     stopPlayback();
     pendingPlayId = null;
     selectedId = "";
-    filter = "all";
-    labelFilter = undefined;
-    favoriteCollection = "all";
     tabs = [...tabs, createSearchTab(id)];
     activeTabId = id;
   };
@@ -2639,8 +2703,8 @@ import { isCloudSound } from "./cloudLibrary";
 
 <div class:sidebar-open={sidebarOpen || sidebarPinned} class:sidebar-pinned={sidebarPinned} class="app-shell" data-host={host}>
   <header class="topbar">
-    <div class="brand-block"><span class="brand-mark"><Icon name="waveform" size={18} /></span><div><strong>SoundDesigner</strong><small>Library workspace</small></div></div>
-    <IconButton icon="library" label="Toggle library drawer" onclick={() => { if (sidebarPinned) toggleSidebarPin(); sidebarOpen = !sidebarOpen; }} class="sidebar-toggle" active={sidebarOpen || sidebarPinned} pressed={sidebarOpen || sidebarPinned} />
+    <div class="brand-block"><button aria-label="Toggle library drawer from SoundDesigner icon" aria-pressed={sidebarOpen || sidebarPinned} class="brand-mark tooltip" data-tooltip="Toggle library drawer" onclick={toggleLibraryDrawer} type="button"><Icon name="waveform" size={18} /></button><div><strong>SoundDesigner</strong><small>Library workspace</small></div></div>
+    <IconButton icon="library" label="Toggle library drawer" onclick={toggleLibraryDrawer} class="sidebar-toggle" active={sidebarOpen || sidebarPinned} pressed={sidebarOpen || sidebarPinned} />
     <IconButton icon="pin" label={sidebarPinned ? "Unpin library sidebar" : "Keep library sidebar visible"} onclick={toggleSidebarPin} active={sidebarPinned} pressed={sidebarPinned} />
     <div class="topbar-spacer"></div>
     <span class="host-pill tooltip" data-tooltip={`Connected to ${hostLabel(host)}`}><i></i>{hostLabel(host)}</span>
@@ -2652,14 +2716,15 @@ import { isCloudSound } from "./cloudLibrary";
 
   <main class="panel-body" style={`--library-width: ${libraryWidth}px`}>
     <LibrarySidebar
+      bind:this={librarySidebar}
       {folders} {sounds} {selectedFolder} query={folderQuery} indexing={isIndexing} {indexProgress} {now}
       {localSourceEnabled} {freesoundLibraryEnabled} {freesoundSourceEnabled}
       {cloudLibraryEnabled} onCloudLibraryEnabled={(enabled) => cloudLibraryEnabled = enabled}
       freesoundConnected={Boolean(freesoundApiKey)} freesoundCount={freesoundTotal}
-      onSelectFolder={(id, keepOpen = false) => { setActiveTabFolder(id); if (filter === "favorites") { filter = "all"; favoriteCollection = "all"; } if (keepOpen) sidebarOpen = true; else if (!sidebarPinned) sidebarOpen = false; }}
+      onSelectFolder={(id, keepOpen = false) => { setActiveTabFolder(id); if (filter === "favorites") setActiveTabFilters({ filter: "all", favoriteCollection: "all" }); if (keepOpen) sidebarOpen = true; else if (!sidebarPinned) sidebarOpen = false; }}
       {collections} favoriteSounds={[...sounds.filter(sound => sound.favorite), ...savedCloudFavorites]}
       favoriteSelected={filter === "favorites" ? favoriteCollection : null}
-      onSelectFavorites={(id) => { favoriteCollection = id; filter = "favorites"; updateSearchQuery(""); }}
+      onSelectFavorites={(id) => { setActiveTabFilters({ favoriteCollection: id, filter: "favorites" }); updateSearchQuery(""); }}
       onQueryChange={(value) => folderQuery = value}
       onAddFolder={addFolder}
       onEditFolder={(id) => { settingsFolderId = id; settingsOpen = true; }}
@@ -2713,13 +2778,13 @@ import { isCloudSound } from "./cloudLibrary";
         </ToolbarPopover>
         <div class="search-actions">
           {#if toolbarWidth < 430}
-            <select class="compact-filter-select tooltip" aria-label="Sound filters" data-tooltip="Filter sounds" value={filter} onchange={(event) => { filter = event.currentTarget.value as typeof filter; if (filter === "favorites") favoriteCollection = "all"; }}>
+            <select class="compact-filter-select tooltip" aria-label="Sound filters" data-tooltip="Filter sounds" value={filter} onchange={(event) => setActiveTabFilters({ filter: event.currentTarget.value, favoriteCollection: "all" })}>
               {#each FILTERS as item (item.id)}<option value={item.id}>{item.label}{item.id === "favorites" ? ` (${favoriteCount})` : ""}</option>{/each}
             </select>
           {:else}
           <div class="filter-chips" aria-label="Sound filters" role="group">
             {#each FILTERS as item (item.id)}
-              <button aria-pressed={filter === item.id} class:is-active={filter === item.id} onclick={() => { filter = item.id; if (item.id === "favorites") favoriteCollection = "all"; }} type="button">{item.label}{#if item.id === "favorites"}<span class="tiny-badge">{favoriteCount}</span>{/if}</button>
+              <button aria-pressed={filter === item.id} class:is-active={filter === item.id} onclick={() => setActiveTabFilters({ filter: item.id, favoriteCollection: "all" })} type="button">{item.label}{#if item.id === "favorites"}<span class="tiny-badge">{favoriteCount}</span>{/if}</button>
             {/each}
           </div>
           {/if}
@@ -2728,7 +2793,7 @@ import { isCloudSound } from "./cloudLibrary";
           <div class="browse-options">
           <span class="section-label">BROWSE OPTIONS</span>
           <div class="browse-option-row"><span>Color label</span>
-          <ColorLabelPicker color={labelFilter} label="Filter by color label" onChange={(color) => labelFilter = color} />
+          <ColorLabelPicker color={labelFilter} label="Filter by color label" onChange={(color) => setActiveTabFilters({ labelFilter: color })} />
           </div>
           <div class="browse-option-row"><span>Settings</span>
           <IconButton icon="sliders" label="Open search and library settings" onclick={() => { settingsFolderId = null; settingsOpen = true; }} />
@@ -2823,6 +2888,8 @@ import { isCloudSound } from "./cloudLibrary";
                 onInsert={() => { selectedId = sound.id; insertSelected(sound); }}
                 onFavorite={() => toggleFavorite(sound)}
                 onLabelColor={(color) => updateSoundLabel(sound, color)}
+                onRevealInLibrary={!isCloudSound(sound) && (folderNodesById.has(sound.directoryId) || folderNodesById.has(sound.folderId)) ? () => { void revealSoundInLibrary(sound); } : undefined}
+                onRevealSourceFolder={(sound.originalPath || sound.path) && platform().runtime.revealFile ? () => { void revealSoundSource(sound); } : undefined}
                 onDragPrepare={() => prepareSoundForDrag(sound)}
                 onDragStart={(event) => dragSound(sound, event)}
                 onDragEnd={(event) => finishSoundDrag(sound, event)}
@@ -2874,7 +2941,7 @@ import { isCloudSound } from "./cloudLibrary";
               <span class="empty-glyph"><Icon name="sliders" size={22} /></span>
               <strong>Cloud results are hidden by filters</strong>
               <span>{freesoundSounds.length} cloud sounds were found. Clear the category and color filters to show them.</span>
-              <button class="ghost-button" onclick={() => { filter = "all"; labelFilter = undefined; }} type="button">Clear filters</button>
+              <button class="ghost-button" onclick={() => setActiveTabFilters({ filter: "all", labelFilter: undefined })} type="button">Clear filters</button>
             </div>
           {:else if localSourceEnabled && !folders.length}
             <div class="empty-state empty-state--library">
@@ -2889,7 +2956,7 @@ import { isCloudSound } from "./cloudLibrary";
               <strong>No sounds found</strong>
               <span>{selectedFolder === "all" ? "Try fewer keywords or clear the active filters." : "No matching audio in this folder. Include subfolders or search all sounds."}</span>
               <div class="empty-state-actions">
-                <button class="ghost-button" onclick={() => { updateSearchQuery(""); filter = "all"; labelFilter = undefined; }} type="button">Clear search and filters</button>
+                <button class="ghost-button" onclick={() => { updateSearchQuery(""); setActiveTabFilters({ filter: "all", labelFilter: undefined }); }} type="button">Clear search and filters</button>
                 {#if selectedFolder !== "all"}<button class="ghost-button" onclick={() => setActiveTabFolder("all")} type="button">Search all sounds</button>{/if}
               </div>
             </div>

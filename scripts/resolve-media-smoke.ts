@@ -59,7 +59,14 @@ localStorage.removeItem('sounddesigner.library-metadata.v1');
 let metadata = { version: 1, updatedAt: 1, sounds: {}, folders: {}, collections: [] };
 window.__nativeErrors = []; window.addEventListener('error', event => window.__nativeErrors.push(event.message));
 window.__nativeAudios = []; window.__nativePlaybackEvents = []; const NativeAudio = window.Audio;
-window.Audio = class extends NativeAudio { constructor(source) { super(source); window.__nativeAudios.push(this); for (const type of ['pause', 'play', 'waiting', 'stalled']) this.addEventListener(type, () => window.__nativePlaybackEvents.push({ type, time: this.currentTime })); } };
+window.Audio = class extends NativeAudio {
+  constructor(source) {
+    super(source); window.__nativeAudios.push(this);
+    this.addEventListener('playing', () => { this.__playingAt = performance.now(); });
+    for (const type of ['pause', 'play', 'waiting', 'stalled']) this.addEventListener(type, () => window.__nativePlaybackEvents.push({ type, time: this.currentTime }));
+  }
+  play() { this.__requestedAt = performance.now(); return super.play(); }
+};
 window.__nativeDecoders = { realtime: 0, offline: 0 };
 const RealtimeContext = window.AudioContext, OfflineContext = window.OfflineAudioContext;
 window.AudioContext = class extends RealtimeContext { constructor(...args) { super(...args); window.__nativeDecoders.realtime++; } };
@@ -136,9 +143,11 @@ app.whenReady().then(async () => {
         document.querySelectorAll('.sound-row')[index].click();
         await wait(() => window.__nativeBridgeReads > 0);
       }
+      const clickedAt = performance.now();
       document.querySelectorAll('.sound-row')[index].querySelector('.row-play').click();
-      await wait(() => window.__nativeAudios[index]?.duration > 0 && !window.__nativeAudios[index].paused);
+      await wait(() => window.__nativeAudios[index]?.duration > 0 && !window.__nativeAudios[index].paused && window.__nativeAudios[index].__playingAt >= clickedAt);
       const audio = window.__nativeAudios[index];
+      const requestMs = audio.__requestedAt - clickedAt, playingMs = audio.__playingAt - clickedAt;
       if (audio.duration !== fixtures[index].seconds) throw new Error('Panel truncated audio to ' + audio.duration);
       audio.currentTime = fixtures[index].seconds > 100 ? 30 : 10;
       await new Promise(resolve => setTimeout(resolve, 200));
@@ -168,7 +177,7 @@ app.whenReady().then(async () => {
       observer.disconnect();
       if (transitions.some(change => change.wasBusy === 'false' && change.busy === 'true')) throw new Error('Completed channel analysis started again: ' + JSON.stringify(transitions));
       if (window.__nativeAudios.length !== index + 1 || audio.paused || audio.currentTime < before - 0.1 || positions.some(time => time < before - 0.1)) throw new Error('Analysis restarted or stopped native playback');
-      rows.push({ expected: fixtures[index].seconds, duration: audio.duration, before, after: audio.currentTime, sources: window.__nativeAudios.length, analysisRealtimeContexts: window.__nativeDecoders.realtime - decodersBefore.realtime, analysisOfflineContexts: window.__nativeDecoders.offline - decodersBefore.offline, bridgeReads: window.__nativeBridgeReads, writesDuringPlayback: window.__nativeMetadataWrites - writesBefore, events: window.__nativePlaybackEvents.slice(eventsBefore), transitions, lanes: document.querySelectorAll('.channel-waveform.has-mode-controls .channel-lane').length, label: document.querySelectorAll('.sound-row')[index].querySelector('.sound-meta span')?.textContent });
+      rows.push({ expected: fixtures[index].seconds, duration: audio.duration, requestMs, playingMs, before, after: audio.currentTime, sources: window.__nativeAudios.length, analysisRealtimeContexts: window.__nativeDecoders.realtime - decodersBefore.realtime, analysisOfflineContexts: window.__nativeDecoders.offline - decodersBefore.offline, bridgeReads: window.__nativeBridgeReads, writesDuringPlayback: window.__nativeMetadataWrites - writesBefore, events: window.__nativePlaybackEvents.slice(eventsBefore), transitions, lanes: document.querySelectorAll('.channel-waveform.has-mode-controls .channel-lane').length, label: document.querySelectorAll('.sound-row')[index].querySelector('.sound-meta span')?.textContent });
       document.querySelector('button[aria-label="Stop and return to start"]').click();
       await wait(() => window.__nativeMetadataWrites > writesBefore);
       if (${preparation}) {

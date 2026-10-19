@@ -6,6 +6,7 @@ const bridge: SoundDesignerBridge = {
     mode: "resolve",
     version: PLUGIN_VERSION,
     openExternal: (url: string) => ipcRenderer.invoke("runtime:open-external", url),
+    revealFile: (filePath: string) => ipcRenderer.invoke("runtime:reveal-file", filePath),
     getLatestRelease: (etag?: string) => ipcRenderer.invoke("runtime:get-latest-release", etag),
     setAlwaysOnTop: (value: boolean) => ipcRenderer.invoke("runtime:set-always-on-top", value),
   },

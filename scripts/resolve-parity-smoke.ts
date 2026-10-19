@@ -19,7 +19,7 @@ const details = { path: "C:\\Shared\\Downloads\\hit.mp3", size: 8, modifiedAt: 4
 (globalThis as any).window = {
   setTimeout, clearTimeout,
   soundDesigner: {
-    runtime: { mode: "resolve", setAlwaysOnTop: async (value: boolean) => ok({ alwaysOnTop: value }), getLatestRelease: async () => { calls.push("updates"); return ok({ notModified: false, release: { tag_name: "v1.0.4", html_url: "https://github.com/iboyshanto/SoundDesigner/releases/tag/v1.0.4", assets: [] } }); } },
+    runtime: { mode: "resolve", revealFile: async (filePath: string) => { calls.push(`reveal:${filePath}`); return ok({ revealed: true }); }, setAlwaysOnTop: async (value: boolean) => ok({ alwaysOnTop: value }), getLatestRelease: async () => { calls.push("updates"); return ok({ notModified: false, release: { tag_name: "v1.0.4", html_url: "https://github.com/iboyshanto/SoundDesigner/releases/tag/v1.0.4", assets: [] } }); } },
     cloud: {
       searchCloudSfx: async () => { calls.push("cloud-search"); return ok([{ id: "987", name: "Whoosh" }]); },
       readCloudSfxPreview: async () => { calls.push("cloud-preview"); return ok(new Uint8Array([1, 2, 3])); },
@@ -205,6 +205,8 @@ for (const call of ["cloud-search", "cloud-preview", "freesound-search", "cloud-
 const adapter = createResolvePlatform();
 assert.deepEqual(await adapter.runtime.setAlwaysOnTop!(true), ok({ alwaysOnTop: true }));
 assert.deepEqual(await adapter.runtime.setAlwaysOnTop!(false), ok({ alwaysOnTop: false }));
+assert.deepEqual(await adapter.runtime.revealFile!(details.path), ok({ revealed: true }));
+assert.ok(calls.includes(`reveal:${details.path}`), "Source-folder reveal forwards the exact path to the native bridge");
 let scanFiles = 0;
 const stopScanProgress = adapter.library.onScanProgress!(progress => { scanFiles = progress.files; });
 scanListener!({ files: 12, folders: 3, currentPath: "C:\\SFX" });
@@ -251,9 +253,9 @@ let warmCallback: (() => void) | undefined;
 let warmed = 0;
 let cleared = 0;
 const warmWindow = { setTimeout: (callback: () => void, delay: number) => { assert.equal(delay, 250); warmCallback = callback; return 1; }, clearTimeout: () => { cleared++; } };
-const createWarmSelected = (host: string, selected: any, playing = false, pendingPlayId: string | null = null) => new Function("host", "selected", "isCloudSound", "requiresProjectAudioPreparation", "conversionPolicy", "normalization", "processing", "normalizationTargetDb", "window", "prepareSound", "playing", "pendingPlayId", `${warmCode}\nreturn warmSelected;`)(
+const createWarmSelected = (host: string, selected: any, playing = false, pendingPlayId: string | null = null, playbackStarting = false) => new Function("host", "selected", "isCloudSound", "requiresProjectAudioPreparation", "conversionPolicy", "normalization", "processing", "normalizationTargetDb", "window", "prepareSound", "playing", "pendingPlayId", "playbackStarting", `${warmCode}\nreturn warmSelected;`)(
   host, selected, (sound: any) => sound.source === "scorpion" || sound.source === "freesound", () => true,
-  "unsupported", "preserve", DEFAULT_AUDIO_PROCESSING, -1, warmWindow, async () => { warmed++; }, playing, pendingPlayId,
+  "unsupported", "preserve", DEFAULT_AUDIO_PROCESSING, -1, warmWindow, async () => { warmed++; }, playing, pendingPlayId, playbackStarting,
 );
 const cancelWarm = createWarmSelected("resolve", local)();
 assert.equal(typeof cancelWarm, "function");
@@ -266,7 +268,38 @@ assert.equal(createWarmSelected("premiere", local)(), undefined);
 assert.equal(createWarmSelected("resolve", cloud[0])(), undefined);
 assert.equal(createWarmSelected("resolve", local, true)(), undefined);
 assert.equal(createWarmSelected("resolve", local, false, local.id)(), undefined);
-assert.equal(warmCallback, undefined, "Adobe, cloud selection, active playback and pending playback must not trigger eager handoffs");
+assert.equal(createWarmSelected("resolve", local, false, null, true)(), undefined);
+assert.equal(warmCallback, undefined, "Adobe, cloud selection, active playback, buffering and pending playback must not trigger eager handoffs");
+const toggleBody = app.match(/const togglePlay = \(\) => \{[\s\S]*?\n  };/)?.[0];
+assert.ok(toggleBody);
+const toggleCode = new Bun.Transpiler({ loader: "ts" }).transformSync(toggleBody);
+for (const outcome of ["failure", "switched", "stopped"]) {
+  let rejectPlay!: (error: Error) => void;
+  let playCalls = 0;
+  const failures: string[] = [];
+  const requestedAudio = {
+    paused: true, currentTime: 0, duration: 1,
+    play: () => { playCalls++; return new Promise<void>((_resolve, reject) => { rejectPlay = reject; }); },
+  };
+  const preview = new Function("requestedAudio", "notify", `
+    let audio = requestedAudio, selected = { path: "source.wav" }, playing = false, playbackStarting = false;
+    let audioUsesProcessedPreview = false, segmentSelection = null, progress = 0;
+    const stopHover = () => {};
+    ${toggleCode}
+    return { togglePlay, state: () => ({ playing, playbackStarting }),
+      switchAudio: () => { audio = { ...requestedAudio }; }, stop: () => { playbackStarting = false; } };
+  `)(requestedAudio, (_type: string, message: string) => failures.push(message));
+  preview.togglePlay();
+  assert.equal(playCalls, 1, "Play is requested in the current task without waiting for a timer");
+  assert.equal(preview.state().playbackStarting, true, "Buffering excludes competing analysis and preparation");
+  if (outcome === "switched") preview.switchAudio();
+  if (outcome === "stopped") preview.stop();
+  rejectPlay(new Error("Fixture playback failure"));
+  await Promise.resolve();
+  assert.equal(failures.length, outcome === "failure" ? 1 : 0, "Retired or cancelled play promises cannot report false errors");
+  if (outcome === "failure") assert.deepEqual(preview.state(), { playing: false, playbackStarting: false });
+  if (outcome === "switched") assert.equal(preview.state().playbackStarting, true, "An old rejection cannot unblock analysis for the new sound");
+}
 const prepareSoundFunction = app.match(/const prepareSound = async[\s\S]*?\n  };/)?.[0];
 assert.ok(prepareSoundFunction);
 const prepareSoundCode = new Bun.Transpiler({ loader: "ts", target: "browser" }).transformSync(prepareSoundFunction!);

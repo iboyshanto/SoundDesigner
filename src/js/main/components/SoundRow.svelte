@@ -9,7 +9,9 @@
   import ItemContextMenu from "./ItemContextMenu.svelte";
   import Waveform from "./Waveform.svelte";
 
-  let { sound, channels = [], selected, playing, progress, preparation, dragHint, onSelect, onPlay, onInsert, onFavorite, onLabelColor, onDragPrepare, onDragStart, onDragEnd, onHover = () => {}, onLeave = () => {} }: {
+  let { sound, channels = [], selected, playing, progress, preparation, dragHint, onSelect, onPlay, onInsert, onFavorite, onLabelColor, onDragPrepare, onDragStart, onDragEnd, onRevealInLibrary, onRevealSourceFolder, onHover = () => {}, onLeave = () => {} }: {
+    onRevealInLibrary?: () => void;
+    onRevealSourceFolder?: () => void;
     onHover?: () => void;
     onLeave?: () => void;
     sound: SoundFile;
@@ -50,8 +52,9 @@
   const openContextMenu = (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
+    cancelScheduledDragPreparation();
     contextX = Math.max(8, Math.min(window.innerWidth - 220, event.clientX));
-    contextY = Math.max(8, Math.min(window.innerHeight - 160, event.clientY));
+    contextY = Math.max(8, Math.min(window.innerHeight - 240, event.clientY));
     contextOpen = true;
   };
 
@@ -62,7 +65,7 @@
   };
 
   const scheduleDragPreparation = (event: PointerEvent) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.ctrlKey) return;
     if (dragPrepareTimer) window.clearTimeout(dragPrepareTimer);
     // A normal selection click should not start a download or conversion. A
     // short hold gives preparation a head start; dragstart always begins it.
@@ -82,6 +85,7 @@
   class:is-cloud={isCloud}
   class:is-preparing={isPreparing}
   draggable={Boolean(sound.path) || isCloud}
+  data-sound-id={sound.id}
   onpointerenter={(e) => { if (e.pointerType === "mouse") onHover(); }}
   onpointerleave={onLeave}
   onclick={onSelect}
@@ -149,5 +153,8 @@
   color={sound.labelColor}
   itemName={sound.name}
   onColor={onLabelColor}
+  showRevealActions={true}
+  {onRevealInLibrary}
+  {onRevealSourceFolder}
   onClose={() => contextOpen = false}
 />

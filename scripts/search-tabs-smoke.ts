@@ -1,6 +1,7 @@
 import {
   createLibraryTabs,
   createSearchTab,
+  updateSearchTabFilters,
   updateSearchTabFolder,
   updateSearchTabQuery,
 } from "../src/js/main/searchTabs";
@@ -48,5 +49,20 @@ assert(missingFolderTab.label === "New search", "A missing folder should fall ba
 tabs = updateSearchTabFolder(tabs, tabs[0].id, "all", folderNameForId);
 assert(tabs[0].label === "All sounds", "Returning the library tab to the root should restore All sounds.");
 assert(tabs[1].folderId === "risers", "Resetting one tab must preserve every other tab's folder scope.");
+
+const untouchedTab = tabs[1];
+tabs = updateSearchTabFilters(tabs, tabs[0].id, { filter: "favorites", favoriteCollection: "impacts", labelFilter: "purple" });
+assert(tabs[0].filter === "favorites" && tabs[0].favoriteCollection === "impacts" && tabs[0].labelFilter === "purple", "Favorites, collection and color belong to the active tab.");
+assert(tabs[1] === untouchedTab && tabs[1].filter === "all", "Editing one tab's filters must not change another tab or its identity.");
+const freshTab = createSearchTab("search-fresh");
+tabs = [...tabs, freshTab];
+assert(freshTab.filter === "all" && freshTab.favoriteCollection === "all" && freshTab.labelFilter === undefined, "New tabs cannot inherit Favorites, collections or color filters.");
+tabs = updateSearchTabQuery(tabs, tabs[0].id, "impact", folderNameForId);
+tabs = updateSearchTabFolder(tabs, tabs[0].id, "foley", folderNameForId);
+assert(tabs[0].filter === "favorites" && tabs[0].favoriteCollection === "impacts" && tabs[0].labelFilter === "purple", "Query and folder updates preserve the tab's own filters.");
+tabs = updateSearchTabFilters(tabs, freshTab.id, { filter: "ambience" });
+assert(tabs[0].filter === "favorites" && tabs[2].filter === "ambience", "Returning to either tab restores its own filter.");
+tabs = updateSearchTabFilters(tabs, tabs[0].id, { filter: "all", labelFilter: undefined });
+assert(tabs[0].filter === "all" && tabs[0].labelFilter === undefined && tabs[2].filter === "ambience", "Clearing filters affects only the active tab and removes its color filter.");
 
 console.log("Search tab smoke test passed.");

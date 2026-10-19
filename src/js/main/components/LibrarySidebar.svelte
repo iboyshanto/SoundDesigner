@@ -153,7 +153,7 @@
     else next.add(nodeId);
     expandedIds = next;
   };
-  const revealPinnedFolder = async (nodeId: string) => {
+  export const revealFolder = async (nodeId: string) => {
     const generation = ++revealGeneration;
     const path = findTreePath(folders.map(folder => folder.tree), nodeId);
     if (!path.length) return;
@@ -225,7 +225,7 @@
               <span class="pinned-folders__label"><Icon name="pin" size={11} /> Pinned</span>
               {#each pinnedFolders as node (node.id)}
                 <div class={`pinned-folder-row ${node.labelColor ? `has-color-label label-${node.labelColor}` : ""}`}>
-                  <button class:is-selected={selectedFolder === node.id && favoriteSelected === null} class="tooltip" data-tooltip={`Reveal ${node.name} in library tree · ${node.totalFileCount} sounds including subfolders · ${node.directFileCount} direct`} onclick={() => revealPinnedFolder(node.id)} oncontextmenu={(event) => openPinnedContext(event, node)} type="button">
+                  <button class:is-selected={selectedFolder === node.id && favoriteSelected === null} class="tooltip" data-tooltip={`Reveal ${node.name} in library tree · ${node.totalFileCount} sounds including subfolders · ${node.directFileCount} direct`} onclick={() => revealFolder(node.id)} oncontextmenu={(event) => openPinnedContext(event, node)} type="button">
                     <Icon name="folder" size={13} />
                     <span>{node.name}</span>
                     <small>{node.totalFileCount}</small>

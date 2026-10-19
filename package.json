@@ -1,7 +1,7 @@
 {
   "name": "com.rksound.designer",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "packageManager": "bun@1.3.14",
   "repository": {
     "type": "git",
@@ -19,7 +19,7 @@
     "test:audio": "bun scripts/audio-effects-smoke.ts && bun scripts/audio-waveform-smoke.ts",
     "test:performance": "bun scripts/startup-smoke.ts && bun scripts/library-scan-smoke.ts && bun scripts/audio-waveform-smoke.ts",
     "test:search-tabs": "bun scripts/search-tabs-smoke.ts",
-    "test:release-safety": "bun scripts/freesound-node-smoke.ts && bun scripts/cloud-library-smoke.ts && bun scripts/cloud-library-node-smoke.ts && bun scripts/metadata-save-smoke.ts && bun scripts/file-replacement-smoke.ts && bun scripts/sfx-assistant-smoke.ts && node scripts/favorites-smoke.mjs && bun run test:theme",
+    "test:release-safety": "bun scripts/freesound-node-smoke.ts && bun scripts/cloud-library-smoke.ts && bun scripts/cloud-library-node-smoke.ts && bun scripts/metadata-save-smoke.ts && bun scripts/file-replacement-smoke.ts && bun scripts/reveal-file-smoke.ts && bun scripts/sfx-assistant-smoke.ts && node scripts/favorites-smoke.mjs && bun run test:theme",
     "test:theme": "bun test scripts/ui-palette.test.ts scripts/host-theme.test.ts",
     "build": "rimraf dist && svelte-check --workspace ./src/js --tsconfig ../../tsconfig.svelte.json && tsc -p \"tsconfig-build.json\" && vite build",
     "build:adobe": "bun run build",

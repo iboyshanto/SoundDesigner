@@ -135,6 +135,7 @@ export const createResolvePlatform = (): SoundDesignerPlatform => ({
   runtime: {
     setAlwaysOnTop: async (value) => asPlatformResult(await bridge().runtime.setAlwaysOnTop(value)),
     openExternal: async (url) => asPlatformResult(await bridge().runtime.openExternal(url)),
+    revealFile: async (filePath) => asPlatformResult(await bridge().runtime.revealFile(filePath)),
     registerKeyEventsInterest: () => undefined,
   },
   storage: {

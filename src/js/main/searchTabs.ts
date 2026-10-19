@@ -35,4 +35,10 @@ export const updateSearchTabQuery = (
   return { ...updatedTab, label: searchTabLabel(updatedTab, folderNameForId) };
 });
 
-export const createSearchTab = (id: string): SearchTab => ({ id, label: "All sounds", query: "", folderId: "all" });
+export const updateSearchTabFilters = (
+  tabs: SearchTab[],
+  activeTabId: string,
+  filters: Pick<SearchTab, "filter" | "labelFilter" | "favoriteCollection">,
+) => tabs.map(tab => tab.id === activeTabId ? { ...tab, ...filters } : tab);
+
+export const createSearchTab = (id: string): SearchTab => ({ id, label: "All sounds", query: "", folderId: "all", filter: "all", favoriteCollection: "all" });

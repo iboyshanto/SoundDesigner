@@ -7,6 +7,7 @@ import type { SfxAnalysis, SfxDensity, SfxPlacement, SfxPlacementResult, SfxScop
 import type { AfterEffectsAudioDragState, PlatformResult, SoundDesignerPlatform } from "../../platform/types";
 import { AdobeLibraryService } from "./library";
 import { AdobeStorageService } from "./storage";
+import { revealAdobeFile } from "./revealFile";
 
 const errorMessage = (error: unknown, fallback: string): string =>
   error && typeof error === "object" && "message" in error
@@ -117,6 +118,7 @@ export const createAdobePlatform = (): SoundDesignerPlatform => {
     initialize: () => initBolt(),
     runtime: {
       openExternal: async (url) => { openLinkInBrowser(url); return { ok: true, data: { opened: true } }; },
+      revealFile: host === "browser" ? undefined : revealAdobeFile,
       registerKeyEventsInterest: (events) => {
         if (window.cep) csi.registerKeyEventsInterest(JSON.stringify(events));
       },

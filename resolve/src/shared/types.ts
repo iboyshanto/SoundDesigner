@@ -265,6 +265,7 @@ export interface SoundDesignerBridge {
     mode: "resolve" | "browser-demo";
     version: string;
     openExternal(url: string): Promise<BridgeResult<{ opened: true }>>;
+    revealFile(filePath: string): Promise<BridgeResult<{ revealed: true }>>;
     getLatestRelease(etag?: string): Promise<BridgeResult<GithubReleaseResponse>>;
     setAlwaysOnTop(value: boolean): Promise<BridgeResult<{ alwaysOnTop: boolean }>>;
   };

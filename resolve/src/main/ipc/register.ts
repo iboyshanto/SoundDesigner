@@ -218,6 +218,13 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
     await shell.openExternal(parseExternalUrl(value));
     return { opened: true as const };
   }));
+  handle("runtime:reveal-file", (_event: unknown, value: unknown) => safe(async () => {
+    const filePath = requireAudioPath(value);
+    const details = await stat(filePath).catch(() => null);
+    if (!details?.isFile()) throw new ContractError("SOURCE_UNAVAILABLE", "The source audio file is unavailable. Check that its drive is connected.");
+    shell.showItemInFolder(filePath);
+    return { revealed: true as const };
+  }));
   handle("runtime:get-latest-release", (_event: unknown, value: unknown) => safe<GithubReleaseResponse>(async () => {
     const etag = value === undefined ? undefined : requireId(value, "Update ETag");
     const controller = new AbortController();

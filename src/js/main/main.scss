@@ -249,7 +249,15 @@ select:focus-visible,
 .brand-mark {
   width: 27px;
   height: 27px;
+  padding: 0;
+  border: 0;
   border-radius: 8px;
+  cursor: pointer;
+  transition: transform var(--t-fast) cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.brand-mark:active {
+  transform: scale(0.94, 0.88);
 }
 
 .topbar-spacer {
@@ -1093,6 +1101,9 @@ input::placeholder {
   display: grid;
   gap: 3px;
   width: 212px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 7px;
   border: 1px solid var(--bg-4);
   border-radius: var(--r-m);
@@ -1109,6 +1120,11 @@ input::placeholder {
   font-weight: 650;
   letter-spacing: 0.25px;
   text-transform: uppercase;
+}
+
+.item-context-action:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .item-context-colors {
@@ -4726,6 +4742,11 @@ input[type="range"]:hover::-webkit-slider-thumb {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .brand-mark:active {
+    transform: none;
+    opacity: 0.8;
+  }
+
   *,
   *::before,
   *::after {
