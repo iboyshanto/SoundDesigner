@@ -2,6 +2,7 @@ import path from "node:path";
 import { cp, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { ResolveHostError } from "./resolveHost";
 import { isStorageLockOwnerAlive } from "../../../../src/js/platform/storageLock";
+import { backupDue, expiredBackups, manifestBackups } from "../../../../src/js/platform/storageBackups";
 
 type Manifest = {
   version: 2;
@@ -163,6 +164,7 @@ export class StorageService {
         const manifest = await this.readManifest();
         const raw = JSON.parse(await readFile(this.info.manifestPath, "utf8")) as Record<string, unknown>;
         if (raw.version !== 2) await this.writeJson(this.info.manifestPath, manifest);
+        await this.pruneBackups();
         return;
       }
       const now = new Date().toISOString();
@@ -171,6 +173,7 @@ export class StorageService {
       if (previousPath !== this.info.manifestPath && await this.hasManifest(this.root)) {
         const previous = await this.readManifest(this.root, false);
         await this.writeJson(this.info.manifestPath, previous);
+        await this.pruneBackups();
         return;
       }
       const legacyPath = path.join(this.pointerDirectory, "library-index.json");
@@ -181,6 +184,7 @@ export class StorageService {
         // No legacy library index to import.
       }
       await this.writeJson(this.info.manifestPath, manifest);
+      await this.pruneBackups();
     });
   }
 
@@ -199,7 +203,7 @@ export class StorageService {
       return this.parseManifest(JSON.parse(await readFile(manifestPath, "utf8")));
     } catch (error) {
       const backups = await readdir(path.join(directory, "Backups")).catch(() => []);
-      for (const backup of backups.filter((entry) => /^sounddesigner-\d+-\d+\.json$/.test(entry)).sort().reverse()) {
+      for (const backup of manifestBackups(backups)) {
         try {
           const recovered = this.parseManifest(JSON.parse(await readFile(path.join(directory, "Backups", backup), "utf8")));
           if (restore) await this.writeJson(manifestPath, recovered);
@@ -229,10 +233,13 @@ export class StorageService {
     const operation = this.writes.then(async () => {
       await this.withLock(async () => {
         const manifest = await this.readManifest();
+        const previous = JSON.stringify(manifest);
         change(manifest);
+        if (JSON.stringify(manifest) === previous) return;
         manifest.updatedAt = new Date().toISOString();
         await this.backupManifest();
         await this.writeJson(this.info.manifestPath, manifest);
+        await this.pruneBackups();
       });
     });
     this.writes = operation.catch(() => undefined);
@@ -272,8 +279,21 @@ export class StorageService {
   private async backupManifest(): Promise<void> {
     const source = this.info.manifestPath;
     if (!(await stat(source).catch(() => null))?.isFile()) return;
-    const backup = path.join(this.pointerDirectory, "Backups", `sounddesigner-${Date.now()}-${process.pid}.json`);
+    const directory = path.join(this.pointerDirectory, "Backups");
+    const now = Date.now();
+    if (!backupDue(await readdir(directory), now)) return;
+    const backup = path.join(directory, `sounddesigner-${now}-${process.pid}.json`);
     await cp(source, backup, { errorOnExist: true, force: false });
+  }
+
+  private async pruneBackups(): Promise<void> {
+    try {
+      const directory = path.join(this.pointerDirectory, "Backups");
+      const files = await Promise.all(manifestBackups(await readdir(directory)).map(async (name) => ({ name, size: (await stat(path.join(directory, name))).size })));
+      for (const name of expiredBackups(files)) await rm(path.join(directory, name));
+    } catch (error) {
+      console.warn("SoundDesigner could not prune old backups; cleanup will retry on the next save.", error);
+    }
   }
 
   private async writeJson(filePath: string, value: unknown): Promise<void> {

@@ -1,6 +1,7 @@
 import { crypto, fs, path } from "../../lib/cep/node";
 import { nativePathKey } from "../../platform/nativePaths";
 import { isStorageLockOwnerAlive } from "../../platform/storageLock";
+import { backupDue, expiredBackups, manifestBackups } from "../../platform/storageBackups";
 import { normalizeDialogPath } from "../../main/library";
 import type { HostProjectContext } from "../../main/types";
 import type { AudioStorageMode, PlatformPortablePreferences, PlatformStorageInfo } from "../../platform/types";
@@ -150,9 +151,11 @@ export class AdobeStorageService {
         const previous = this.root && fs.existsSync(path.join(this.root, MANIFEST)) ? this.readManifest(this.root, false) : null;
         const manifest = previous || { version: 2, createdAt: now, updatedAt: now, hostPreferences: {}, projects: {}, migrations: {} };
         this.writeJson(this.info.manifestPath, manifest);
+        this.pruneBackups();
         return;
       }
       this.readManifest();
+      this.pruneBackups();
     });
   }
 
@@ -162,7 +165,7 @@ export class AdobeStorageService {
     catch (_error) {
       const backupDirectory = path.join(directory, "Backups");
       const backups = fs.existsSync(backupDirectory)
-        ? fs.readdirSync(backupDirectory).filter((entry) => /^sounddesigner-\d+-\d+\.json$/.test(entry)).sort().reverse()
+        ? manifestBackups(fs.readdirSync(backupDirectory))
         : [];
       for (const backup of backups) {
         try {
@@ -191,11 +194,18 @@ export class AdobeStorageService {
   private async updateManifest(change: (manifest: Manifest) => void) {
     const operation = this.writes.then(() => this.withLock(async () => {
       const manifest = this.readManifest();
+      const previous = JSON.stringify(manifest);
       change(manifest);
+      if (JSON.stringify(manifest) === previous) return;
       manifest.updatedAt = new Date().toISOString();
-      const backup = path.join(this.pointerDirectory, "Backups", `sounddesigner-${Date.now()}-${processId()}.json`);
-      fs.copyFileSync(this.info.manifestPath, backup, fs.constants.COPYFILE_EXCL);
+      const backupDirectory = path.join(this.pointerDirectory, "Backups");
+      const now = Date.now();
+      if (backupDue(fs.readdirSync(backupDirectory), now)) {
+        const backup = path.join(backupDirectory, `sounddesigner-${now}-${processId()}.json`);
+        fs.copyFileSync(this.info.manifestPath, backup, fs.constants.COPYFILE_EXCL);
+      }
       this.writeJson(this.info.manifestPath, manifest);
+      this.pruneBackups();
     }));
     this.writes = operation.catch(() => undefined);
     await operation;
@@ -233,6 +243,16 @@ export class AdobeStorageService {
 
   private readJson(filePath: string): unknown {
     try { return JSON.parse(fs.readFileSync(filePath, "utf8")); } catch (_error) { return null; }
+  }
+
+  private pruneBackups(): void {
+    try {
+      const directory = path.join(this.pointerDirectory, "Backups");
+      const files = manifestBackups(fs.readdirSync(directory)).map((name) => ({ name, size: fs.statSync(path.join(directory, name)).size }));
+      for (const name of expiredBackups(files)) fs.unlinkSync(path.join(directory, name));
+    } catch (error) {
+      console.warn("SoundDesigner could not prune old backups; cleanup will retry on the next save.", error);
+    }
   }
 
   private writeJson(filePath: string, value: unknown) {

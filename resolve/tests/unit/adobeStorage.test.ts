@@ -2,10 +2,11 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { StorageService } from "../../src/main/services/storageService";
 import { LibraryService } from "../../src/main/services/libraryService";
+import { BACKUP_INTERVAL_MS } from "../../../src/js/platform/storageBackups";
 
 (globalThis as unknown as { window: unknown }).window = { cep: {} };
 mock.module("../../../src/js/lib/utils/bolt", () => ({ csi: { getSystemPath: () => "" } }));
@@ -15,6 +16,72 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))));
 
 describe("Adobe portable storage", () => {
+  for (const host of ["Adobe", "Resolve"]) {
+    const createStorage = (pointer: string, root: string) => {
+      const service = host === "Adobe" ? new AdobeStorageService(pointer, root) : new StorageService(pointer, root);
+      return {
+        initialize: () => service.initialize(),
+        save: (value: any) => service instanceof StorageService ? service.writePreferences(value) : service.savePreferences(value),
+      };
+    };
+
+    test(`${host} prunes accumulated backups on startup and after changed saves`, async () => {
+      const fixture = await mkdtemp(path.join(tmpdir(), "sounddesigner-retention-"));
+      roots.push(fixture);
+      const pointer = path.join(fixture, "app-data");
+      const backups = path.join(pointer, "Backups");
+      await mkdir(backups, { recursive: true });
+      const original = JSON.stringify({ version: 2, createdAt: "2026-01-01", preferences: { keep: true } });
+      await writeFile(path.join(pointer, "sounddesigner.json"), original);
+      for (let index = 1; index <= 12; index++) await writeFile(path.join(backups, `sounddesigner-${index}-1.json`), original);
+      await writeFile(path.join(backups, "keep-me.json"), "unrelated");
+      const storage = createStorage(pointer, path.join(fixture, "central"));
+      await storage.initialize();
+      expect(await readdir(backups)).toHaveLength(11);
+      expect(await readFile(path.join(pointer, "sounddesigner.json"), "utf8")).toBe(original);
+      expect(await stat(path.join(backups, "sounddesigner-1-1.json")).catch(() => null)).toBeNull();
+      await storage.save({ keep: false });
+      expect(await readdir(backups)).toHaveLength(11);
+      expect(await stat(path.join(backups, "sounddesigner-3-1.json")).catch(() => null)).toBeNull();
+      expect(await readFile(path.join(backups, "keep-me.json"), "utf8")).toBe("unrelated");
+    });
+
+    test(`${host} skips unchanged saves and shares the backup interval across hosts and restarts`, async () => {
+      const fixture = await mkdtemp(path.join(tmpdir(), "sounddesigner-backup-interval-"));
+      roots.push(fixture);
+      const pointer = path.join(fixture, "app-data");
+      const root = path.join(fixture, "central");
+      const manifest = path.join(pointer, "sounddesigner.json");
+      const backups = path.join(pointer, "Backups");
+      const storage = createStorage(pointer, root);
+      await storage.initialize();
+      const now = Date.now();
+      const clock = spyOn(Date, "now").mockReturnValue(now);
+      try {
+        await storage.save({ normalizationTargetDb: -6 });
+        const saved = await readFile(manifest, "utf8");
+        const mtime = (await stat(manifest)).mtimeMs;
+        clock.mockReturnValue(now + 1000);
+        await storage.save({ normalizationTargetDb: -6 });
+        expect(await readFile(manifest, "utf8")).toBe(saved);
+        expect((await stat(manifest)).mtimeMs).toBe(mtime);
+        const reopened = createStorage(pointer, root);
+        await reopened.initialize();
+        await reopened.save({ normalizationTargetDb: -9 });
+        const other = host === "Adobe" ? new StorageService(pointer, root) : new AdobeStorageService(pointer, root);
+        await other.initialize();
+        if (other instanceof StorageService) await other.writePreferences({ normalizationTargetDb: -12 });
+        else await other.savePreferences({ normalizationTargetDb: -12 } as any);
+        expect(await readdir(backups)).toHaveLength(1);
+        clock.mockReturnValue(now + BACKUP_INTERVAL_MS);
+        await reopened.save({ normalizationTargetDb: -3 });
+        expect(await readdir(backups)).toHaveLength(2);
+        const recovery = JSON.parse(await readFile(path.join(backups, `sounddesigner-${now + BACKUP_INTERVAL_MS}-${process.pid}.json`), "utf8"));
+        expect(recovery.preferences.normalizationTargetDb).toBe(-12);
+      } finally { clock.mockRestore(); }
+    });
+  }
+
   test("shares initialization without repeated manifest reads or locks and still sees Resolve updates", async () => {
     const fixture = await mkdtemp(path.join(tmpdir(), "sounddesigner-adobe-init-"));
     roots.push(fixture);

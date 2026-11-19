@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { StorageService } from "../../src/main/services/storageService";
 
@@ -91,6 +91,9 @@ describe("portable storage", () => {
     const storage = new StorageService(pointer, root);
     await storage.initialize(root);
     await storage.writePreferences({ preserved: true });
+    // Age the snapshot so the next changed save captures the preferences for recovery.
+    const backups = path.join(pointer, "Backups");
+    await rename(path.join(backups, (await readdir(backups))[0]), path.join(backups, "sounddesigner-1-1.json"));
     const lock = path.join(pointer, ".sounddesigner.lock");
     await writeFile(lock, "stale");
     const old = new Date(Date.now() - 60_000);
