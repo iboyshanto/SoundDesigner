@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="SoundDesigner — sound design for Adobe Premiere Pro, After Effects and DaVinci Resolve Studio" src=".github/assets/SoundDesigner-signal-banner.svg" width="800">
+<img alt="SoundDesigner — Find it. Shape it. Drop it into the edit. For Adobe Premiere Pro, After Effects and DaVinci Resolve Studio" src=".github/assets/SoundDesigner-github-banner.png" width="100%">
 
 **Find it. Shape it. Drop it into the edit.**
 

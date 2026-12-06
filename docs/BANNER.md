@@ -4,7 +4,8 @@ The supplied cream wordmark pairs **SF Pro Display** for “Sound” with **Bodo
 
 | Asset | Size | Use |
 | --- | --- | --- |
-| [README banner](../.github/assets/SoundDesigner-signal-banner.svg) | 1800 × 720 | Wide README header |
+| [README banner](../.github/assets/SoundDesigner-github-banner.png) | 3200 × 1200 | README header ([SVG source](../.github/assets/SoundDesigner-github-banner.svg)) |
+| [Signal banner](../.github/assets/SoundDesigner-signal-banner.svg) | 1800 × 720 | Previous README header; source artwork for the README banner |
 | [Release artwork](../.github/assets/SoundDesigner-signal-release.svg) | 1800 × 900 | Release header or announcement |
 | [Supplied wordmark as vector](../.github/assets/SoundDesigner-wordmark.svg) | 3392 × 518 | Standalone transparent wordmark |
 
@@ -13,7 +14,7 @@ Both SVGs are self-contained: outlined typography, inline application symbols, v
 ## README
 
 ```html
-<img alt="SoundDesigner — sound design for Adobe Premiere Pro, After Effects and DaVinci Resolve Studio" src=".github/assets/SoundDesigner-signal-banner.svg" width="800">
+<img alt="SoundDesigner — Find it. Shape it. Drop it into the edit. For Adobe Premiere Pro, After Effects and DaVinci Resolve Studio" src=".github/assets/SoundDesigner-github-banner.png" width="100%">
 ```
 
 ## Release description
@@ -33,6 +34,14 @@ For a manual fallback, paste this at the start of the release description, repla
 Local verification: `node --test scripts/release-banner.test.mjs`. A live Actions run is separate evidence.
 
 ## Edit and regenerate
+
+The README banner follows the Amaterasu banner layout: wordmark, tagline and host pills on the left, and a lit waveform with a selected moment and contour echoes on the right. [scripts/build-github-banner.py](../scripts/build-github-banner.py) reads the wordmark, the waveform inside "Sound" and the tagline from the signal banner SVG, so edit that artwork first. It needs fontTools, Pillow and Sharp (set `SHARP_PATH` to an installed copy):
+
+```powershell
+python ./scripts/build-github-banner.py 'C:/Users/Zan-getsu/.agents/skills/canvas-design/canvas-fonts'
+```
+
+The signal and release artwork below are built separately.
 
 [scripts/design-signal-banner.ps1](../scripts/design-signal-banner.ps1) is the source. On Windows, run:
 
