@@ -67,7 +67,7 @@ const errorText = (error: unknown) => {
   return String(error || "Unknown audio preparation error");
 };
 
-const safeName = (value: string, fallback: string) => {
+export const safeName = (value: string, fallback: string) => {
   const cleaned = String(value || "")
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
     .replace(/[. ]+$/g, "")
@@ -102,7 +102,7 @@ const trustedDownloadUrl = (value: string) => {
   }
 };
 
-const downloadFile = (
+export const downloadFile = (
   sourceUrl: string,
   destination: string,
   signal?: AbortSignal,
@@ -176,12 +176,16 @@ const downloadFile = (
       }
     });
     response.on("error", (error) => finishError(error instanceof Error ? error : new Error(String(error))));
+    // Close the file first, or cleanup races the stream and leaves a stray .part file.
+    response.on("aborted", () => { output.once("close", () => finishError(new Error("The download was interrupted. Try again."))); output.destroy(); });
     output.on("error", (error) => finishError(error instanceof Error ? error : new Error(String(error))));
     output.on("finish", () => {
       output.close(() => {
         if (settled) return;
         try {
           if (!received) throw new Error("Freesound returned an empty audio file.");
+          // A dropped connection can still end the stream; never keep a partial file under the final name.
+          if (contentLength > 0 && received !== contentLength) throw new Error("The download was interrupted. Try again.");
           fs.renameSync(temporaryPath, destination);
           onProgress?.(1);
           settled = true;

@@ -221,6 +221,10 @@ export const compactWaveformFromChannels = (channels: Float32Array[], bars = 96)
   return waveform;
 };
 
+const decodedDurations = new WeakMap<Float32Array[], number>();
+// Seconds of the decoded file behind these channels, or 0 when unknown.
+export const decodedDuration = (channels: Float32Array[]) => decodedDurations.get(channels) || 0;
+
 const rememberChannels = (key: string, channels: Float32Array[]) => {
   channelCache.delete(key);
   channelCache.set(key, channels);
@@ -260,6 +264,7 @@ const decodeAudioBytes = async (
       if (!peaks) return [];
       channels.push(peaks);
     }
+    decodedDurations.set(channels, audioBuffer.duration);
     rememberChannels(cacheKey, channels);
     return channels;
   } finally {

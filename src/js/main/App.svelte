@@ -11,7 +11,7 @@ import { isCloudSound } from "./cloudLibrary";
     makeWaveform,
     nextAccent,
     saveLibraryPaths,
-    sameNativePath,
+    nativePathsOverlap,
     scanFolder,
     waitForPanelPaint,
   } from "./library";
@@ -25,9 +25,9 @@ import { isCloudSound } from "./cloudLibrary";
   } from "./hostBridge";
   import { platform } from "../platform/client";
   import type { PlatformLibrarySnapshot, PlatformPortablePreferences, PlatformStorageInfo } from "../platform/types";
-  import { canAnalyzeWaveform, compactWaveformFromChannels, decodeAudioWaveformChannels, decodeRemoteAudioWaveformChannels, renderProcessedPreview } from "./audioWaveform";
+  import { canAnalyzeWaveform, compactWaveformFromChannels, decodeAudioWaveformChannels, decodedDuration, decodeRemoteAudioWaveformChannels, renderProcessedPreview } from "./audioWaveform";
   import { audioNormalizationKey, audioProcessingKey, DEFAULT_AUDIO_PROCESSING, hasAudioProcessing, normalizeAudioProcessing, normalizeTargetDb } from "./audioEffects";
-  import { searchSoundSources, loadCloudEnabled, saveCloudEnabled, resolveCloudPreview } from "./cloudLibrary";
+  import { searchSoundSources, loadCloudEnabled, saveCloudEnabled, resolveCloudPreview, cloudPreviewUsable } from "./cloudLibrary";
   import { prepareAudioForHost, prepareAudioSegmentForHost, requiresProjectAudioPreparation } from "./projectAudio";
   import { createLibraryTabs, createSearchTab, searchTabLabel, updateSearchTabFilters, updateSearchTabFolder, updateSearchTabQuery } from "./searchTabs";
   import { checkForUpdates, dismissUpdate, INSTALLED_VERSION, isUpdateDismissed, type UpdateState } from "./updater";
@@ -285,6 +285,13 @@ import { isCloudSound } from "./cloudLibrary";
   // Replace sound records explicitly; deep proxies make large-library searches expensive.
   let sounds = $state.raw<SoundFile[]>(browserDemoSound ? [browserDemoSound] : []);
   let freesoundSounds = $state.raw<SoundFile[]>([]);
+  // In-place waveform patches to `sounds`; readers that must see them depend on the revision.
+  let soundPatchRevision = $state(0);
+  const patchedSoundIndexes = new Map<string, number>();
+  const latestSound = (sound: SoundFile) => {
+    const index = patchedSoundIndexes.get(sound.id);
+    return index !== undefined && sounds[index]?.id === sound.id ? sounds[index] : sound;
+  };
   let localSourceEnabled = $state(preferences.localSourceEnabled);
   let cloudLibraryEnabled = $state(loadCloudEnabled());
   $effect(() => saveCloudEnabled(cloudLibraryEnabled));
@@ -432,7 +439,7 @@ import { isCloudSound } from "./cloudLibrary";
       try {
         const controller = new AbortController();
         hoverController = controller;
-        const url = sound.path ? fileUrl(sound.path) : sound.previewUrl || (sound.source === "scorpion" ? await resolveCloudPreview(sound, controller.signal) : "");
+        const url = sound.path ? fileUrl(sound.path) : sound.source === "scorpion" ? await resolveCloudPreview(sound, controller.signal, selectedPreviewSource) : sound.previewUrl || "";
         if (!url || generation !== hoverGeneration || !hoverPreview) return;
         if (audio) audio.pause();
         const next = new Audio(url);
@@ -582,11 +589,15 @@ import { isCloudSound } from "./cloudLibrary";
     tabs = updateSearchTabFilters(tabs, activeTabId, filters);
   };
   let cloudSourceActive = $derived((selectedFolder === "all" || filter === "favorites") && (cloudLibraryEnabled || (freesoundLibraryEnabled && freesoundSourceEnabled)));
-  let selected = $derived(sounds.find((sound) => sound.id === selectedId) || freesoundSounds.find((sound) => sound.id === selectedId) || savedCloudFavorites.find(sound => sound.id === selectedId) || null);
+  let selected = $derived.by(() => {
+    void soundPatchRevision;
+    return sounds.find((sound) => sound.id === selectedId) || freesoundSounds.find((sound) => sound.id === selectedId) || savedCloudFavorites.find(sound => sound.id === selectedId) || null;
+  });
   let selectedPreviewSource = $derived(selected?.path ? fileUrl(selected.path) : selected?.previewUrl || "");
   let selectedSourceKey = $derived(selected ? [selected.id, selected.path, selected.previewUrl, selected.size, selected.modifiedAt].join("|") : "");
   let selectedWaveformKey = $derived(`${selectedSourceKey}|${selected?.duration || 0}`);
   let settingsFolder = $derived(folders.find((folder) => folder.id === settingsFolderId) || null);
+  let sidebarFavoriteSounds = $derived([...sounds.filter((sound) => sound.favorite), ...savedCloudFavorites]);
   let favoriteCount = $derived(new Set([...sounds, ...freesoundSounds, ...savedCloudFavorites].filter((sound) => sound.favorite).map(sound => sound.id)).size);
   let selectedDirectoryIds = $derived.by(() => {
     const ids = new Set<string>();
@@ -605,8 +616,8 @@ import { isCloudSound } from "./cloudLibrary";
       if (filter !== "favorites" && selectedFolder !== "all" && !selectedDirectoryIds.has(sound.directoryId)) return false;
       if (filter === "favorites" && !sound.favorite) return false;
       if (filter === "favorites" && favoriteCollection !== "all" && (sound.favoriteCollection || "") !== favoriteCollection) return false;
-      if (filter === "ambience" && !sound.tags.includes("ambience") && sound.duration < 10) return false;
-      if (filter === "one-shot" && sound.duration > 8) return false;
+      if (filter === "ambience" && !sound.tags.includes("ambience") && sound.duration > 0 && sound.duration < 10) return false;
+      if (filter === "one-shot" && !(sound.duration > 0 && sound.duration <= 8)) return false;
       if (labelFilter && sound.labelColor !== labelFilter) return false;
       if (!queryTokens.length) return true;
       const haystack = soundSearchText(sound);
@@ -618,8 +629,8 @@ import { isCloudSound } from "./cloudLibrary";
     if (filter === "favorites" && !sound.favorite) return false;
     if (filter === "favorites" && favoriteCollection !== "all" && (sound.favoriteCollection || "") !== favoriteCollection) return false;
     if (filter === "favorites" && !queryTokens.every(token => soundSearchText(sound).includes(token))) return false;
-    if (filter === "ambience" && !sound.tags.includes("ambience") && sound.duration < 10) return false;
-    if (filter === "one-shot" && sound.duration > 8) return false;
+    if (filter === "ambience" && !sound.tags.includes("ambience") && sound.duration > 0 && sound.duration < 10) return false;
+    if (filter === "one-shot" && !(sound.duration > 0 && sound.duration <= 8)) return false;
     if (labelFilter && sound.labelColor !== labelFilter) return false;
     return true;
   }) : []);
@@ -650,7 +661,10 @@ import { isCloudSound } from "./cloudLibrary";
       (Math.ceil((resultsScrollTop + resultsViewportHeight) / virtualRowHeight) + VIRTUAL_OVERSCAN) * gridColumns,
     );
   });
-  let renderedSounds = $derived(visibleSounds.slice(virtualStart, virtualEnd));
+  let renderedSounds = $derived.by(() => {
+    void soundPatchRevision;
+    return visibleSounds.slice(virtualStart, virtualEnd).map(latestSound);
+  });
   let virtualTopSpace = $derived(virtualizedResults ? Math.floor(virtualStart / gridColumns) * virtualRowHeight : 0);
   let virtualBottomSpace = $derived(virtualizedResults ? Math.max(0, Math.ceil((visibleSounds.length - virtualEnd) / gridColumns) * virtualRowHeight) : 0);
 
@@ -670,10 +684,11 @@ import { isCloudSound } from "./cloudLibrary";
     if (compact.length < 2) return;
     const current = sounds.find((item) => item.id === sound.id);
     if (!current || current.path !== sound.path || current.size !== sound.size || current.modifiedAt !== sound.modifiedAt) return;
-    if (current.waveformReal && compact.length === current.waveform.length && compact.every((value, index) => value === current.waveform[index])) return;
-    const updated = { ...current, waveform: compact, waveformReal: true };
+    const duration = decodedDuration(channels) || current.duration;
+    if (current.waveformReal && duration === current.duration && compact.length === current.waveform.length && compact.every((value, index) => value === current.waveform[index])) return;
+    const updated = { ...current, waveform: compact, waveformReal: true, duration };
     updateSoundRecord(updated);
-    saveSoundMetadata(updated, { waveform: compact });
+    saveSoundMetadata(updated, { waveform: compact, duration });
   };
 
   const flushWaveformCommits = () => {
@@ -955,7 +970,8 @@ import { isCloudSound } from "./cloudLibrary";
     const serialized = JSON.stringify(value);
     if (serialized === persistedPortablePreferences) return;
     const timer = window.setTimeout(() => {
-      void platform().storage.savePreferences(value).then((result) => {
+      const base = persistedPortablePreferences ? JSON.parse(persistedPortablePreferences) as PlatformPortablePreferences : null;
+      void platform().storage.savePreferences(value, base).then((result) => {
         if (result.ok) persistedPortablePreferences = serialized;
         else notify("warning", result.error.message);
       });
@@ -1192,9 +1208,9 @@ import { isCloudSound } from "./cloudLibrary";
 
   $effect(() => {
     const sound = selected;
-    if (sound?.source !== "scorpion" || sound.previewUrl || sound.path) return;
+    if (sound?.source !== "scorpion" || (sound.previewUrl && cloudPreviewUsable(sound.previewUrl)) || sound.path) return;
     const controller = new AbortController();
-    resolveCloudPreview(sound, controller.signal).then(previewUrl => {
+    resolveCloudPreview(sound, controller.signal, untrack(() => selectedPreviewSource)).then(previewUrl => {
       if (!controller.signal.aborted) updateSoundRecord({ ...sound, previewUrl });
     }).catch(error => { if (!controller.signal.aborted) notify("warning", error.message || "Cloud preview unavailable."); });
     return () => controller.abort();
@@ -1208,7 +1224,7 @@ import { isCloudSound } from "./cloudLibrary";
     let warmAudio: HTMLAudioElement | null = null;
     const timer = window.setTimeout(async () => {
       try {
-        const previewUrl = nextSound.previewUrl || (nextSound.source === "scorpion" ? await resolveCloudPreview(nextSound, controller.signal) : "");
+        const previewUrl = nextSound.source === "scorpion" ? await resolveCloudPreview(nextSound, controller.signal, selectedPreviewSource) : nextSound.previewUrl || "";
         if (controller.signal.aborted || !previewUrl) return;
         warmAudio = new Audio(previewUrl);
         warmAudio.preload = "metadata";
@@ -1979,7 +1995,21 @@ import { isCloudSound } from "./cloudLibrary";
       freesoundSounds = freesoundSounds.map((sound) => sound.id === nextSound.id ? nextSound : sound);
       savedCloudFavorites = savedCloudFavorites.map(sound => sound.id === nextSound.id ? nextSound : sound);
     } else {
-      sounds = sounds.map((sound) => sound.id === nextSound.id ? nextSound : sound);
+      const index = sounds.findIndex((sound) => sound.id === nextSound.id);
+      if (index < 0) return;
+      const current = sounds[index] as Record<string, unknown>;
+      const waveformOnly = Object.keys({ ...current, ...nextSound }).every((key) =>
+        key === "waveform" || key === "waveformReal" || current[key] === (nextSound as Record<string, unknown>)[key]);
+      if (!waveformOnly) {
+        const next = sounds.slice();
+        next[index] = nextSound;
+        sounds = next;
+        return;
+      }
+      // Waveform-only patches can't change filtering or order, so skip re-filtering and re-sorting the library.
+      sounds[index] = nextSound;
+      patchedSoundIndexes.set(nextSound.id, index);
+      soundPatchRevision += 1;
     }
   };
 
@@ -2133,6 +2163,15 @@ import { isCloudSound } from "./cloudLibrary";
     projectPath,
   ].join("|");
 
+  const soundNeedsPreparation = (
+    sound: SoundFile,
+    requestedProcessing: Parameters<typeof requiresProjectAudioPreparation>[3],
+    policy = conversionPolicy,
+    requestedNormalization = normalization,
+    targetDb = normalizationTargetDb,
+  ) => (host === "resolve" && sound.extension.toLowerCase() !== "wav")
+    || requiresProjectAudioPreparation(sound, policy, requestedNormalization, requestedProcessing, targetDb);
+
   const prepareSound = async (sound: SoundFile, useDefaultProcessing = false) => {
     const requestedConversionPolicy = conversionPolicy;
     const requestedNormalization = normalization;
@@ -2150,8 +2189,7 @@ import { isCloudSound } from "./cloudLibrary";
         project = await getHostProjectContext();
         if (project.ok && project.projectPath === sound.preparedProjectPath) return sound;
       }
-      const needsPreparation = (host === "resolve" && sound.extension.toLowerCase() !== "wav")
-        || requiresProjectAudioPreparation(sound, requestedConversionPolicy, requestedNormalization, requestedProcessing, requestedNormalizationTargetDb);
+      const needsPreparation = soundNeedsPreparation(sound, requestedProcessing, requestedConversionPolicy, requestedNormalization, requestedNormalizationTargetDb);
       if (!needsPreparation && !sound.originalPath) return sound;
       updatePreparationStatus(
         sound,
@@ -2203,7 +2241,7 @@ import { isCloudSound } from "./cloudLibrary";
   $effect(() => {
     const current = selected;
     if (host !== "resolve" || playing || playbackStarting || pendingPlayId || !current?.path || isCloudSound(current)) return;
-    if (current.extension.toLowerCase() === "wav" && !requiresProjectAudioPreparation(current, conversionPolicy, normalization, processing, normalizationTargetDb)) return;
+    if (!soundNeedsPreparation(current, processing)) return;
     const timer = window.setTimeout(() => { void prepareSound(current).catch(() => undefined); }, 250);
     return () => window.clearTimeout(timer);
   });
@@ -2275,8 +2313,8 @@ import { isCloudSound } from "./cloudLibrary";
       notify(window.cep ? "info" : "warning", window.cep ? "No folder was selected." : "Folder picking is available inside the installed CEP panel.");
       return;
     }
-    if (folders.some((folder) => sameNativePath(folder.path, chosen))) {
-      notify("warning", "That folder is already indexed.");
+    if (folders.some((folder) => nativePathsOverlap(folder.path, chosen))) {
+      notify("warning", "That folder is already indexed, or is inside or contains an indexed folder.");
       return;
     }
     isIndexing = true;
@@ -2424,12 +2462,17 @@ import { isCloudSound } from "./cloudLibrary";
     }
   };
 
-  const removeSelectedFromIndex = () => {
+  const removeSelectedFromIndex = async () => {
     const removed = selected;
     if (!removed) return;
     const nextSelectedId = visibleSounds.find((sound) => sound.id !== removed.id)?.id || "";
     if (isCloudSound(removed)) freesoundSounds = freesoundSounds.filter((sound) => sound.id !== removed.id);
-    else sounds = sounds.filter((sound) => sound.id !== removed.id);
+    else if (platform().capabilities.nativeLibrary) {
+      // The native index is the source of truth; a local-only filter would return on the next refresh.
+      const result = await platform().library.removeSound(removed.id);
+      if (!result.ok) { notify("error", result.error.message); return; }
+      applyNativeLibrarySnapshot(result.data);
+    } else sounds = sounds.filter((sound) => sound.id !== removed.id);
     selectedId = nextSelectedId;
     notify("info", isCloudSound(removed) ? "Removed from these cloud results. Downloaded project files were kept." : "Removed from the search index. The source file was kept.");
   };
@@ -2530,7 +2573,7 @@ import { isCloudSound } from "./cloudLibrary";
       if (host === "aftereffects") prepareAfterEffectsDrag(cached);
       return;
     }
-    if ((host === "resolve" && sound.extension.toLowerCase() !== "wav") || requiresProjectAudioPreparation(sound, conversionPolicy, normalization, requestedProcessing, normalizationTargetDb)) {
+    if (soundNeedsPreparation(sound, requestedProcessing)) {
       startPreparationDrag(sound);
       return;
     }
@@ -2544,7 +2587,7 @@ import { isCloudSound } from "./cloudLibrary";
       dragSound(cached, event);
       return;
     }
-    if ((host === "resolve" && sound.extension.toLowerCase() !== "wav") || requiresProjectAudioPreparation(sound, conversionPolicy, normalization, requestedProcessing, normalizationTargetDb)) {
+    if (soundNeedsPreparation(sound, requestedProcessing)) {
       const session = startPreparationDrag(sound);
       session.leftPanel = false;
       session.cancelled = false;
@@ -2722,7 +2765,7 @@ import { isCloudSound } from "./cloudLibrary";
       {cloudLibraryEnabled} onCloudLibraryEnabled={(enabled) => cloudLibraryEnabled = enabled}
       freesoundConnected={Boolean(freesoundApiKey)} freesoundCount={freesoundTotal}
       onSelectFolder={(id, keepOpen = false) => { setActiveTabFolder(id); if (filter === "favorites") setActiveTabFilters({ filter: "all", favoriteCollection: "all" }); if (keepOpen) sidebarOpen = true; else if (!sidebarPinned) sidebarOpen = false; }}
-      {collections} favoriteSounds={[...sounds.filter(sound => sound.favorite), ...savedCloudFavorites]}
+      {collections} favoriteSounds={sidebarFavoriteSounds}
       favoriteSelected={filter === "favorites" ? favoriteCollection : null}
       onSelectFavorites={(id) => { setActiveTabFilters({ favoriteCollection: id, filter: "favorites" }); updateSearchQuery(""); }}
       onQueryChange={(value) => folderQuery = value}
@@ -2884,7 +2927,7 @@ import { isCloudSound } from "./cloudLibrary";
                 onSelect={() => selectSound(sound.id)}
                 onHover={() => auditionHover(sound)}
                 onLeave={() => { if (hoverSoundId === sound.id) stopHover(); }}
-                onPlay={() => { stopHover(); compactPreviewOpen = true; if (sound.id !== selectedId || (sound.source === "scorpion" && !sound.previewUrl && !sound.path)) { pendingPlayId = sound.id; selectedId = sound.id; } else togglePlay(); }}
+                onPlay={() => { stopHover(); compactPreviewOpen = true; if (sound.id !== selectedId || (sound.source === "scorpion" && !(sound.previewUrl && cloudPreviewUsable(sound.previewUrl)) && !sound.path)) { pendingPlayId = sound.id; selectedId = sound.id; } else togglePlay(); }}
                 onInsert={() => { selectedId = sound.id; insertSelected(sound); }}
                 onFavorite={() => toggleFavorite(sound)}
                 onLabelColor={(color) => updateSoundLabel(sound, color)}

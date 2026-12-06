@@ -59,7 +59,10 @@ globalThis.fetch = (async (url) => {
 }) as typeof fetch;
 const { searchCloudLibrary, resolveCloudPreview } = await import("../src/js/main/cloudLibrary");
 const { searchFreesound } = await import("../src/js/main/freesound");
-const { fileUrl, sameNativePath, folderNameFromPath, audioExtensionFromPath, normalizeDialogPath } = await import("../src/js/main/library");
+const { fileUrl, sameNativePath, nativePathsOverlap, folderNameFromPath, audioExtensionFromPath, normalizeDialogPath } = await import("../src/js/main/library");
+assert.equal(nativePathsOverlap("C:\\SFX", "c:\\sfx\\Hits"), true, "A folder inside an indexed folder overlaps");
+assert.equal(nativePathsOverlap("/Volumes/SFX/Hits", "/Volumes/SFX"), true, "A folder containing an indexed folder overlaps");
+assert.equal(nativePathsOverlap("/Volumes/SFX", "/Volumes/SFX Extra"), false, "Sibling folders sharing a prefix do not overlap");
 assert.equal(sameNativePath("/Volumes/SFX/Cafe\u0301/Hit.wav", "/Volumes/SFX/Café/Hit.wav"), true);
 assert.equal(sameNativePath("/Volumes/SFX/Hit.wav", "/Volumes/SFX/hit.wav"), false);
 assert.equal(sameNativePath("/Volumes/SFX/Folder\\", "/Volumes/SFX/Folder"), false);
@@ -253,7 +256,7 @@ let warmCallback: (() => void) | undefined;
 let warmed = 0;
 let cleared = 0;
 const warmWindow = { setTimeout: (callback: () => void, delay: number) => { assert.equal(delay, 250); warmCallback = callback; return 1; }, clearTimeout: () => { cleared++; } };
-const createWarmSelected = (host: string, selected: any, playing = false, pendingPlayId: string | null = null, playbackStarting = false) => new Function("host", "selected", "isCloudSound", "requiresProjectAudioPreparation", "conversionPolicy", "normalization", "processing", "normalizationTargetDb", "window", "prepareSound", "playing", "pendingPlayId", "playbackStarting", `${warmCode}\nreturn warmSelected;`)(
+const createWarmSelected = (host: string, selected: any, playing = false, pendingPlayId: string | null = null, playbackStarting = false) => new Function("host", "selected", "isCloudSound", "soundNeedsPreparation", "conversionPolicy", "normalization", "processing", "normalizationTargetDb", "window", "prepareSound", "playing", "pendingPlayId", "playbackStarting", `${warmCode}\nreturn warmSelected;`)(
   host, selected, (sound: any) => sound.source === "scorpion" || sound.source === "freesound", () => true,
   "unsupported", "preserve", DEFAULT_AUDIO_PROCESSING, -1, warmWindow, async () => { warmed++; }, playing, pendingPlayId, playbackStarting,
 );
@@ -308,7 +311,7 @@ for (const host of ["resolve", "aftereffects", "premiere"]) {
   const source = { ...local, id: `preview-${host}`, extension: "mp3", path: "C:/original.mp3" };
   const prepared = { ...source, path: "C:/prepared.wav", extension: "wav", preparedProjectPath: "project-1" };
   let conversions = 0;
-  const prepare = new Function("host", "conversionPolicy", "normalization", "normalizationTargetDb", "selectedId", "processing", "DEFAULT_AUDIO_PROCESSING", "processingCacheKey", "getCachedProcessing", "preparingSounds", "audioNormalizationKey", "audioProcessingKey", "getHostProjectContext", "requiresProjectAudioPreparation", "isCloudSound", "updatePreparationStatus", "updateSoundRecord", "prepareAudioForHost", "sounds", "freesoundSounds", "hasAudioProcessing", "cachePreparedProcessing", "activeProjectPath", "clearPreparationStatus", "hostLabel", `${prepareSoundCode}\nreturn prepareSound;`)(
+  const prepare = new Function("host", "conversionPolicy", "normalization", "normalizationTargetDb", "selectedId", "processing", "DEFAULT_AUDIO_PROCESSING", "processingCacheKey", "getCachedProcessing", "preparingSounds", "audioNormalizationKey", "audioProcessingKey", "getHostProjectContext", "soundNeedsPreparation", "isCloudSound", "updatePreparationStatus", "updateSoundRecord", "prepareAudioForHost", "sounds", "freesoundSounds", "hasAudioProcessing", "cachePreparedProcessing", "activeProjectPath", "clearPreparationStatus", "hostLabel", `${prepareSoundCode}\nreturn prepareSound;`)(
     host, "unsupported", "preserve", -1, source.id, DEFAULT_AUDIO_PROCESSING, DEFAULT_AUDIO_PROCESSING,
     (sound: any) => `${sound.id}|${sound.path}`, (key: string) => cache.get(key), preparing,
     () => "preserve", () => "default", async () => ({ ok: true, projectPath: "project-1" }), () => true,

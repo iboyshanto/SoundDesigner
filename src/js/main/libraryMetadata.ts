@@ -12,7 +12,9 @@ type SoundMetadata = {
   labelColor?: LabelColor;
   favorite?: boolean;
   waveformFingerprint?: string;
-  waveform?: number[];
+  // New saves are base64 bytes (0-255); older documents hold number[].
+  waveform?: number[] | string;
+  duration?: number;
 };
 
 type FolderMetadata = {
@@ -54,6 +56,8 @@ let metadataRevision = 0;
 let savingRevision: number | null = null;
 let legacyDocument: MetadataDocument | null = null;
 let portableMetadataSignature: string | undefined;
+// Last portable document read or saved; passed as base so other windows' edits survive our saves.
+let portableBase: unknown = undefined;
 
 const nativeKey = (nativePath: string) => {
   const normalized = normalizeDialogPath(nativePath);
@@ -141,8 +145,10 @@ export const flushLibraryMetadata = () => {
     const revision = metadataRevision;
     savingRevision = revision;
     // Snapshot edits before the asynchronous storage service can observe newer ones.
-    void platform().storage.saveLibraryMetadata(JSON.parse(serialized)).then(result => {
+    const snapshot = JSON.parse(serialized);
+    void platform().storage.saveLibraryMetadata(snapshot, portableBase).then(result => {
       if (savingRevision === revision) savingRevision = null;
+      if (result.ok) portableBase = snapshot;
       if (revision === metadataRevision) metadataDirty = !result.ok;
     }, () => {
       if (savingRevision === revision) savingRevision = null;
@@ -182,14 +188,17 @@ export const loadPortableLibraryMetadata = async () => {
     }
     for (const [key, entry] of Object.entries(local.sounds)) {
       if (!entry.waveform?.length) continue;
-      portable.sounds[key] = { ...portable.sounds[key], waveform: entry.waveform, waveformFingerprint: entry.waveformFingerprint };
+      portable.sounds[key] = { ...portable.sounds[key], waveform: entry.waveform, waveformFingerprint: entry.waveformFingerprint, duration: entry.duration };
     }
     documentCache = portable;
+    portableBase = result.data;
   }
   const rawSounds = (result.data as Partial<MetadataDocument> | null)?.sounds || {};
   if (!result.data || legacyDocument || Object.keys(rawSounds).some(key => /^(scorpion|freesound):/.test(key))) {
-    const saved = await platform().storage.saveLibraryMetadata(JSON.parse(JSON.stringify(documentCache!)));
+    const snapshot = JSON.parse(JSON.stringify(documentCache!));
+    const saved = await platform().storage.saveLibraryMetadata(snapshot, result.data ?? undefined);
     if (!saved.ok) return false;
+    portableBase = snapshot;
     if (legacyDocument) {
       try { localStorage.setItem(MIGRATION_KEY, "true"); } catch (_error) {}
       legacyDocument = null;
@@ -219,17 +228,26 @@ const hydrateNode = (node: LibraryTreeNode): LibraryTreeNode => {
   };
 };
 
+const decodeWaveform = (value: SoundMetadata["waveform"]): ArrayLike<number> => {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") return [];
+  try {
+    return Array.from(atob(value), (character) => character.charCodeAt(0) / 255);
+  } catch (_error) {
+    return [];
+  }
+};
+
 export const hydrateLibraryMetadata = (folders: LibraryFolder[], sounds: SoundFile[]) => ({
   folders: folders.map((folder) => ({ ...folder, tree: hydrateNode(folder.tree) })),
   sounds: sounds.map((sound) => {
     const stored = loadDocument().sounds[soundKey(sound)];
-    const cachedWaveform = Array.isArray(stored?.waveform)
-      && stored.waveform.length > 1
-      && stored.waveformFingerprint === waveformFingerprint(sound)
-      ? Float32Array.from(stored.waveform.map((value) => Math.max(0, Math.min(1, Number(value) || 0))))
-      : null;
+    const analyzed = Boolean(stored?.waveform?.length) && stored!.waveformFingerprint === waveformFingerprint(sound);
+    const levels = analyzed ? decodeWaveform(stored!.waveform) : [];
+    const cachedWaveform = levels.length > 1 ? Float32Array.from(levels, (value) => Math.max(0, Math.min(1, Number(value) || 0))) : null;
     return {
       ...sound,
+      duration: sound.duration > 0 ? sound.duration : analyzed && Number(stored!.duration) > 0 ? Number(stored!.duration) : sound.duration,
       favorite: typeof stored?.favorite === "boolean" ? stored.favorite : sound.favorite,
       favoriteCollection: stored?.favoriteCollection || "",
       labelColor: stored ? stored.labelColor : sound.labelColor,
@@ -241,7 +259,7 @@ export const hydrateLibraryMetadata = (folders: LibraryFolder[], sounds: SoundFi
 
 export const saveSoundMetadata = (
   sound: SoundFile,
-  patch: { labelColor?: LabelColor; favorite?: boolean; favoriteCollection?: string; waveform?: Float32Array; clearLabel?: boolean },
+  patch: { labelColor?: LabelColor; favorite?: boolean; favoriteCollection?: string; waveform?: Float32Array; duration?: number; clearLabel?: boolean },
 ) => {
   const cache = loadDocument();
   const key = soundKey(sound);
@@ -256,7 +274,10 @@ export const saveSoundMetadata = (
   }
   if (patch.waveform && sound.path) {
     current.waveformFingerprint = waveformFingerprint(sound);
-    current.waveform = Array.from(patch.waveform, (value) => Math.round(Math.max(0, Math.min(1, value)) * 255) / 255);
+    const bytes = Uint8Array.from(patch.waveform, (value) => Math.round(Math.max(0, Math.min(1, value)) * 255));
+    current.waveform = btoa(String.fromCharCode(...bytes));
+    if (Number(patch.duration) > 0) current.duration = patch.duration;
+    else delete current.duration;
   }
   cache.sounds[key] = current;
   scheduleSave();

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { rmSync } from "node:fs";
@@ -48,10 +49,55 @@ describe("local library service", () => {
     const service = new LibraryService(state);
     const initial = await service.addFolder(root);
     let removed = false;
-    await expect(service.rescan(undefined, () => {
+    const rescanned = await service.rescan(undefined, () => {
       if (!removed) { removed = true; rmSync(path.join(root, "Ambience"), { recursive: true }); }
-    })).rejects.toThrow("previous index has been preserved");
-    expect(await service.getSnapshot()).toEqual(initial);
+    });
+    expect(rescanned.sounds.map((sound) => sound.id).sort()).toEqual(initial.sounds.map((sound) => sound.id).sort());
+    expect(rescanned.folders[0].tree).toEqual(initial.folders[0].tree);
+    rmSync(root, { recursive: true });
+    await expect(service.rescan()).rejects.toMatchObject({ code: "LIBRARY_FOLDER_UNAVAILABLE" });
+    expect((await service.getSnapshot()).sounds).toHaveLength(3);
+  });
+  test("skips a subfolder whose readdir fails with EPERM and keeps the other sounds", async () => {
+    const { root, state } = await fixture();
+    const realReaddir = fsPromises.readdir;
+    const spy = spyOn(fsPromises, "readdir").mockImplementation(((directory: string, options: any) => {
+      if (path.basename(directory) === "Ambience") return Promise.reject(Object.assign(new Error("denied"), { code: "EPERM" }));
+      return realReaddir(directory, options);
+    }) as typeof fsPromises.readdir);
+    try {
+      const snapshot = await new LibraryService(state).addFolder(root);
+      expect(snapshot.sounds.map((sound) => sound.name)).toEqual(["Cloth Fast"]);
+      expect(snapshot.folders[0].tree.children.map((node) => node.name)).toEqual(["Ambience", "Foley"]);
+    } finally { spy.mockRestore(); }
+  });
+  test("rescan-all keeps a root folder that fails while refreshing the others", async () => {
+    const first = await fixture();
+    const second = await mkdtemp(path.join(tmpdir(), "sounddesigner-library-second-"));
+    tempRoots.push(second);
+    await writeFile(path.join(second, "Door.wav"), Buffer.alloc(64));
+    const service = new LibraryService(first.state);
+    await service.addFolder(first.root);
+    await service.addFolder(second);
+    rmSync(first.root, { recursive: true });
+    await writeFile(path.join(second, "Bell.wav"), Buffer.alloc(64));
+    const snapshot = await service.rescan();
+    expect(snapshot.folders).toHaveLength(2);
+    expect(snapshot.sounds.map((sound) => sound.name).sort()).toEqual(["Bell", "City Rain", "Cloth Fast", "Door", "Room Tone"]);
+  });
+  test("rejects a folder inside or containing an indexed root and removes single sounds", async () => {
+    const { root, state } = await fixture();
+    const service = new LibraryService(state);
+    let snapshot = await service.addFolder(path.join(root, "Ambience"));
+    await expect(service.addFolder(root)).rejects.toMatchObject({ code: "LIBRARY_FOLDER_OVERLAP" });
+    await expect(service.addFolder(path.join(root, "Ambience", "Rain"))).rejects.toMatchObject({ code: "LIBRARY_FOLDER_OVERLAP" });
+    expect((await service.addFolder(path.join(root, "Ambience"))).folders).toHaveLength(1);
+    const rain = snapshot.sounds.find((sound) => sound.name === "City Rain")!;
+    snapshot = await service.removeSound(rain.id);
+    expect(snapshot.sounds.map((sound) => sound.name)).toEqual(["Room Tone"]);
+    expect(snapshot.folders[0].fileCount).toBe(1);
+    expect((await new LibraryService(state).getSnapshot()).sounds).toHaveLength(1);
+    await expect(service.removeSound(rain.id)).rejects.toMatchObject({ code: "LIBRARY_SOUND_UNKNOWN" });
   });
   test("a scan cannot overwrite library changes made by another instance", async () => {
     const { root, state } = await fixture();

@@ -20,11 +20,6 @@ export type ResolveBin = {
   name: typeof SOUND_DESIGNER_BIN;
 };
 
-export type SelectedAudioFile = {
-  path: string;
-  name: string;
-};
-
 export type ImportAudioRequest = {
   path: string;
   sourceId: string;
@@ -274,9 +269,9 @@ export interface SoundDesignerBridge {
     saveFreesoundApiKey(value: string): Promise<BridgeResult<{ saved: true }>>;
     getInfo(): Promise<BridgeResult<StorageInfo>>;
     getPreferences(): Promise<BridgeResult<PortablePreferences | null>>;
-    savePreferences(value: PortablePreferences): Promise<BridgeResult<{ saved: true }>>;
+    savePreferences(value: PortablePreferences, base?: PortablePreferences | null): Promise<BridgeResult<{ saved: true }>>;
     getLibraryMetadata(): Promise<BridgeResult<PortableLibraryMetadata | null>>;
-    saveLibraryMetadata(value: PortableLibraryMetadata): Promise<BridgeResult<{ saved: true }>>;
+    saveLibraryMetadata(value: PortableLibraryMetadata, base?: PortableLibraryMetadata | null): Promise<BridgeResult<{ saved: true }>>;
     changeLocation(): Promise<BridgeResult<StorageInfo | null>>;
   };
   resolve: {
@@ -288,7 +283,6 @@ export interface SoundDesignerBridge {
     placeSfx(request: ResolveSfxPlacementRequest): Promise<BridgeResult<ResolveSfxPlacementResult>>;
   };
   audio: {
-    chooseWav(): Promise<BridgeResult<SelectedAudioFile | null>>;
     startDrag(request: ImportAudioRequest): Promise<BridgeResult<NativeDragResult>>;
     onDragError(listener: (error: BridgeError) => void): () => void;
     readFile(path: string): Promise<BridgeResult<Uint8Array>>;
@@ -308,9 +302,9 @@ export interface SoundDesignerBridge {
     getSnapshot(): Promise<BridgeResult<LibrarySnapshot>>;
     addFolder(): Promise<BridgeResult<LibrarySnapshot | null>>;
     chooseFolder(): Promise<BridgeResult<string | null>>;
-    scanFolder(path: string): Promise<BridgeResult<LibrarySnapshot>>;
     rescan(folderId?: string): Promise<BridgeResult<LibrarySnapshot>>;
     removeFolder(folderId: string): Promise<BridgeResult<LibrarySnapshot>>;
+    removeSound(soundId: string): Promise<BridgeResult<LibrarySnapshot>>;
     cancelScan(): Promise<BridgeResult<{ cancelled: boolean }>>;
     setSoundFavorite(soundId: string, favorite: boolean): Promise<BridgeResult<LibrarySnapshot>>;
     setFolderPinned(nodeId: string, pinned: boolean): Promise<BridgeResult<LibrarySnapshot>>;

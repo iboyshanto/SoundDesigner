@@ -1,5 +1,5 @@
 import path from "node:path";
-import { nativePathKey } from "../../../../src/js/platform/nativePaths";
+import { nativePathKey, pathId } from "../../../../src/js/platform/nativePaths";
 import { readdir, realpath, stat } from "node:fs/promises";
 import type {
   LibraryFolder,
@@ -32,18 +32,16 @@ const emptyDocument = (): LibraryDocument => ({
   folderMetadata: {},
 });
 
-const hashString = (value: string): number => {
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24);
-  }
-  return hash >>> 0;
-};
-
 const nativeKey = (value: string): string => {
   return nativePathKey(path.resolve(value), process.platform === "win32");
 };
+
+const isInside = (parent: string, child: string): boolean => {
+  const relative = path.relative(nativeKey(parent), nativeKey(child));
+  return Boolean(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
+const SKIPPABLE_READ_ERRORS = new Set(["EPERM", "EACCES", "ENOENT"]);
 
 const extensionFromPath = (filePath: string): string => path.extname(filePath).slice(1).toLocaleLowerCase("en-US");
 
@@ -54,7 +52,7 @@ const tagsForName = (name: string): string[] => name
   .slice(0, 8);
 
 const createTreeNode = (rootId: string, name: string, nodePath: string, root = false): LibraryTreeNode => ({
-  id: root ? rootId : `directory-${hashString(nativeKey(nodePath))}`,
+  id: root ? rootId : `directory-${pathId(nativeKey(nodePath))}`,
   rootId,
   name,
   path: nodePath,
@@ -71,10 +69,10 @@ const finalizeTree = (node: LibraryTreeNode): number => {
   return total;
 };
 
-const findTreeNode = (nodes: LibraryTreeNode[], id: string): LibraryTreeNode | null => {
+const findTreeNode = (nodes: LibraryTreeNode[], id: string, by: (node: LibraryTreeNode) => string = (node) => node.id): LibraryTreeNode | null => {
   for (const node of nodes) {
-    if (node.id === id) return node;
-    const child = findTreeNode(node.children, id);
+    if (by(node) === id) return node;
+    const child = findTreeNode(node.children, id, by);
     if (child) return child;
   }
   return null;
@@ -152,6 +150,7 @@ export class LibraryService {
     operationId: string,
     signal: AbortSignal,
     onProgress?: ProgressListener,
+    previous?: { folder: LibraryFolder; sounds: LibrarySound[] },
   ): Promise<{ folder: LibraryFolder; sounds: LibrarySound[] }> {
     const rootPath = path.resolve(folderPath);
     const rootDetails = await stat(rootPath).catch(() => null);
@@ -159,7 +158,7 @@ export class LibraryService {
       throw new ResolveHostError("LIBRARY_FOLDER_UNAVAILABLE", "The selected sound-library folder is unavailable.");
     }
 
-    const rootId = `folder-${hashString(nativeKey(rootPath))}`;
+    const rootId = `folder-${pathId(nativeKey(rootPath))}`;
     const tree = createTreeNode(rootId, path.basename(rootPath) || rootPath, rootPath, true);
     const folder: LibraryFolder = {
       id: rootId,
@@ -185,9 +184,27 @@ export class LibraryService {
         throw new ResolveHostError("LIBRARY_TOO_LARGE", "The library contains too many linked directories to scan safely.");
       }
 
-      const entries = await readdir(current.directoryPath, { withFileTypes: true }).catch(() => {
-        throw new ResolveHostError("LIBRARY_FOLDER_UNAVAILABLE", "A library folder could not be read. The previous index has been preserved; check the disk and folder permissions before rescanning.");
-      });
+      let entries;
+      try {
+        entries = await readdir(current.directoryPath, { withFileTypes: true });
+      } catch (error) {
+        if (current.node === tree || !SKIPPABLE_READ_ERRORS.has((error as NodeJS.ErrnoException)?.code || "")) {
+          throw new ResolveHostError("LIBRARY_FOLDER_UNAVAILABLE", "A library folder could not be read. The previous index has been preserved; check the disk and folder permissions before rescanning.");
+        }
+        // Skip the unreadable subfolder but keep what it held in the previous index, so a transient error cannot prune it.
+        const key = nativeKey(current.directoryPath);
+        const old = previous && findTreeNode([previous.folder.tree], key, (node) => nativeKey(node.path));
+        if (old) {
+          const adopt = (node: LibraryTreeNode): void => { node.rootId = rootId; node.children.forEach(adopt); };
+          old.children.forEach(adopt);
+          current.node.children = old.children;
+          current.node.directFileCount = old.directFileCount;
+          for (const sound of previous!.sounds) {
+            if (isInside(key, sound.path)) sounds.push({ ...sound, folderId: rootId, directoryId: sound.directoryId === old.id ? current.node.id : sound.directoryId });
+          }
+        }
+        continue;
+      }
       for (let offset = 0; offset < entries.length; offset += 8) {
         assertNotAborted(signal);
         const batch = await Promise.all(entries.slice(offset, offset + 8).map(async (entry) => ({
@@ -214,7 +231,7 @@ export class LibraryService {
             if (!AUDIO_INPUT_EXTENSIONS.has(extension)) continue;
             const name = path.basename(entry.name, path.extname(entry.name));
             const sound: LibrarySound = {
-              id: `file-${hashString(nativeKey(entryPath))}`,
+              id: `file-${pathId(nativeKey(entryPath))}`,
               folderId: rootId,
               directoryId: current.node.id,
               name,
@@ -268,8 +285,11 @@ export class LibraryService {
     signal: AbortSignal,
     onProgress?: ProgressListener,
   ): Promise<void> {
-    const scanned = await this.scanFolder(folderPath, operationId, signal, onProgress);
     const oldFolder = this.document.snapshot.folders.find((folder) => nativeKey(folder.path) === nativeKey(folderPath));
+    const scanned = await this.scanFolder(folderPath, operationId, signal, onProgress, oldFolder && {
+      folder: oldFolder,
+      sounds: this.document.snapshot.sounds.filter((sound) => sound.folderId === oldFolder.id),
+    });
     this.document.snapshot.folders = [
       ...this.document.snapshot.folders.filter((folder) => folder.id !== oldFolder?.id),
       scanned.folder,
@@ -307,6 +327,10 @@ export class LibraryService {
 
   async addFolder(folderPath: string, onProgress?: ProgressListener): Promise<LibrarySnapshot> {
     return this.runScan(async (operationId, signal) => {
+      const overlapping = this.document.snapshot.folders.find((folder) => isInside(folder.path, folderPath) || isInside(folderPath, folder.path));
+      if (overlapping) {
+        throw new ResolveHostError("LIBRARY_FOLDER_OVERLAP", `This folder overlaps the indexed library folder "${overlapping.name}". Remove that folder first or choose a folder outside it.`);
+      }
       await this.replaceScannedFolder(folderPath, operationId, signal, onProgress);
     });
   }
@@ -317,10 +341,21 @@ export class LibraryService {
         ? this.document.snapshot.folders.filter((folder) => folder.id === folderId)
         : [...this.document.snapshot.folders];
       if (folderId && !folders.length) throw new ResolveHostError("LIBRARY_FOLDER_UNKNOWN", "The selected library folder no longer exists.");
+      let failure: unknown;
+      let refreshed = 0;
       for (const folder of folders) {
         assertNotAborted(signal);
-        await this.replaceScannedFolder(folder.path, operationId, signal, onProgress);
+        try {
+          await this.replaceScannedFolder(folder.path, operationId, signal, onProgress);
+          refreshed += 1;
+        } catch (error) {
+          // A failed root keeps its previous entry and sounds; other roots still refresh.
+          if (folderId || signal.aborted) throw error;
+          failure ??= error;
+          console.warn(`SoundDesigner kept the previous index for ${folder.path}`, error);
+        }
       }
+      if (failure && !refreshed) throw failure;
     });
   }
 
@@ -331,6 +366,24 @@ export class LibraryService {
       if (!existing) throw new ResolveHostError("LIBRARY_FOLDER_UNKNOWN", "The selected library folder no longer exists.");
       this.document.snapshot.folders = this.document.snapshot.folders.filter((folder) => folder.id !== folderId);
       this.document.snapshot.sounds = this.document.snapshot.sounds.filter((sound) => sound.folderId !== folderId);
+      this.document.snapshot.updatedAt = Date.now();
+      await this.save();
+      return structuredClone(this.document.snapshot);
+    });
+  }
+
+  async removeSound(soundId: string): Promise<LibrarySnapshot> {
+    return this.exclusive(async () => {
+      await this.load(true);
+      const sound = this.document.snapshot.sounds.find((candidate) => candidate.id === soundId);
+      if (!sound) throw new ResolveHostError("LIBRARY_SOUND_UNKNOWN", "The selected sound no longer exists in the library index.");
+      this.document.snapshot.sounds = this.document.snapshot.sounds.filter((candidate) => candidate !== sound);
+      const folder = this.document.snapshot.folders.find((candidate) => candidate.id === sound.folderId);
+      const node = folder && findTreeNode([folder.tree], sound.directoryId);
+      if (folder && node) {
+        node.directFileCount = Math.max(0, node.directFileCount - 1);
+        folder.fileCount = finalizeTree(folder.tree);
+      }
       this.document.snapshot.updatedAt = Date.now();
       await this.save();
       return structuredClone(this.document.snapshot);

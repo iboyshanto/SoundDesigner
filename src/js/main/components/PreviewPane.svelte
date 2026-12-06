@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { isCloudSound } from "../cloudLibrary";
 
   import type { AudioProcessingSettings, AudioSegmentSelection, SoundFile } from "../types";
@@ -40,30 +41,52 @@
 
   let duration = $derived(Math.max(0, sound?.duration || 0));
   let visibleDuration = $derived(duration > 0 ? duration / Math.max(1, zoom) : 0);
+  // Seconds at the left edge of the zoomed view; clamped so zooming out never leaves a gap.
+  let viewStart = $state(0);
+  let viewOffset = $derived(Math.max(0, Math.min(viewStart, duration - visibleDuration)));
   let visibleSelection = $derived(selection && visibleDuration > 0
     ? {
-      left: Math.max(0, Math.min(100, selection.start / visibleDuration * 100)),
-      right: Math.max(0, Math.min(100, selection.end / visibleDuration * 100)),
+      left: Math.max(0, Math.min(100, (selection.start - viewOffset) / visibleDuration * 100)),
+      right: Math.max(0, Math.min(100, (selection.end - viewOffset) / visibleDuration * 100)),
     }
     : null);
   let selectionDuration = $derived(selection ? Math.max(0, selection.end - selection.start) : 0);
 
-  const formatPreciseTime = (seconds: number) => {
-    const safeSeconds = Math.max(0, seconds);
-    const minutes = Math.floor(safeSeconds / 60);
-    const remainder = safeSeconds - minutes * 60;
-    return `${minutes}:${remainder.toFixed(2).padStart(5, "0")}`;
+  const formatPreciseTime = (seconds: number) => formatDuration(seconds, 2);
+
+  const panTo = (start: number) => { viewStart = Math.max(0, Math.min(duration - visibleDuration, start)); };
+  const revealTime = (time: number) => {
+    if (visibleDuration > 0 && (time < viewOffset || time > viewOffset + visibleDuration)) panTo(time);
+  };
+  // Follow the playhead and selection without undoing a manual pan (viewStart is untracked).
+  $effect(() => {
+    const time = progress * duration;
+    void visibleDuration;
+    untrack(() => revealTime(time));
+  });
+  $effect(() => {
+    const current = selection;
+    void visibleDuration;
+    untrack(() => { if (current && (current.end < viewOffset || current.start > viewOffset + visibleDuration)) panTo(current.start); });
+  });
+
+  const panFromWheel = (event: WheelEvent) => {
+    if (zoom <= 1 || !rangeElement || visibleDuration <= 0) return;
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    if (!delta) return;
+    event.preventDefault();
+    panTo(viewOffset + delta / Math.max(1, rangeElement.getBoundingClientRect().width) * visibleDuration);
   };
 
   const timeAtClientX = (clientX: number) => {
     if (!rangeElement || visibleDuration <= 0) return 0;
     const rect = rangeElement.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    return ratio * visibleDuration;
+    return viewOffset + ratio * visibleDuration;
   };
 
   const normalizeSelection = (start: number, end: number): AudioSegmentSelection => {
-    const maximum = Math.max(MIN_SEGMENT_SECONDS, visibleDuration || duration || MIN_SEGMENT_SECONDS);
+    const maximum = Math.max(MIN_SEGMENT_SECONDS, duration || MIN_SEGMENT_SECONDS);
     const boundedStart = Math.max(0, Math.min(maximum - MIN_SEGMENT_SECONDS, Math.min(start, end)));
     const boundedEnd = Math.max(boundedStart + MIN_SEGMENT_SECONDS, Math.min(maximum, Math.max(start, end)));
     return { start: boundedStart, end: boundedEnd };
@@ -136,12 +159,14 @@
   const rangeInteraction = (node: HTMLDivElement, enabled: boolean) => {
     node.addEventListener("mousedown", startRangeInteraction);
     node.addEventListener("keydown", adjustWaveformFromKeyboard);
+    node.addEventListener("wheel", panFromWheel, { passive: false });
     node.tabIndex = enabled ? 0 : -1;
     return {
       update: (nextEnabled: boolean) => { node.tabIndex = nextEnabled ? 0 : -1; },
       destroy: () => {
         node.removeEventListener("mousedown", startRangeInteraction);
         node.removeEventListener("keydown", adjustWaveformFromKeyboard);
+        node.removeEventListener("wheel", panFromWheel);
         activeRangeCleanup?.();
       },
     };
@@ -185,6 +210,7 @@
     const next = handle === "start"
       ? normalizeSelection(nextValue, selection.end)
       : normalizeSelection(selection.start, nextValue);
+    revealTime(handle === "start" ? next.start : next.end);
     onSelectionChange(next, true);
   };
 </script>
@@ -218,7 +244,7 @@
     </div>
   </div>
   <div class="hero-waveform">
-    <span class="time-ruler"><i>0:00</i><i>{sound ? formatDuration(visibleDuration / 2) : "0:00"}</i><i>{sound ? formatDuration(visibleDuration) : "0:00"}</i></span>
+    <span class="time-ruler"><i>{sound && viewOffset > 0 ? formatDuration(viewOffset) : "0:00"}</i><i>{sound ? formatDuration(viewOffset + visibleDuration / 2) : "0:00"}</i><i>{sound ? formatDuration(viewOffset + visibleDuration) : "0:00"}</i></span>
     <div
       aria-label="Audio waveform. Arrow keys seek. Press Enter to create a one-second segment at the playhead, or drag to select a segment."
       class="channel-range-target"
@@ -278,6 +304,7 @@
         fallbackReal={sound?.waveformReal === true}
         {progress}
         {zoom}
+        viewStart={duration > 0 ? viewOffset / duration : 0}
         reversed={reversed && !selection}
         selectionRange={selection && visibleSelection && visibleSelection.right > visibleSelection.left ? visibleSelection : null}
         reverseRange={reversed && selection && duration > 0 ? { start: selection.start / duration, end: selection.end / duration } : null}

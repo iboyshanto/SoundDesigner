@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { ContractError, parseDragPath, parseExternalUrl, parseImportAudioRequest, parseInsertAudioRequest, parsePortableLibraryMetadata, parsePortablePreferences, parseResolveSfxAnalysisRequest, parseResolveSfxPlacementRequest } from "../../shared/contracts";
-import { PLUGIN_VERSION, type BridgeResult, type CloudSfxMediaRequest, type CloudSfxSearchItem, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type GithubReleaseResponse, type LibraryLabelColor, type LibrarySnapshot, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioFile, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveContext, type SelectedAudioFile, type StorageInfo } from "../../shared/types";
+import { PLUGIN_VERSION, type BridgeResult, type CloudSfxMediaRequest, type CloudSfxSearchItem, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type GithubReleaseResponse, type LibraryLabelColor, type LibrarySnapshot, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioFile, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveContext, type StorageInfo } from "../../shared/types";
 import type { ResolveHostAdapter } from "../services/resolveHost";
 import { ResolveHostError } from "../services/resolveHost";
 import type { LibraryService } from "../services/libraryService";
@@ -37,14 +37,14 @@ const safe = async <T>(operation: () => Promise<T>): Promise<BridgeResult<T>> =>
   }
 };
 
-const requireId = (value: unknown, label: string): string => {
-  if (typeof value !== "string" || !value.trim() || value.length > 256) {
+const requireId = (value: unknown, label: string, maxLength = 256): string => {
+  if (typeof value !== "string" || !value.trim() || value.length > maxLength) {
     throw new ContractError("INVALID_LIBRARY_REQUEST", `${label} is invalid.`);
   }
   return value;
 };
 
-const AUDIO_EXTENSIONS = new Set(["aac", "aif", "aiff", "caf", "flac", "m4a", "mp3", "ogg", "opus", "wav", "wma"]);
+const requireDisplayName = (value: unknown): string => requireId(value, "Display name", 512);
 const LABEL_COLORS = new Set<LibraryLabelColor>(["red", "orange", "yellow", "green", "blue", "purple", "gray"]);
 const MAX_AUDIO_BYTES = 512 * 1024 * 1024;
 const cloudOperations = new Map<string, AbortController>();
@@ -55,12 +55,6 @@ const requireAudioPath = (value: unknown): string => {
     throw new ContractError("INVALID_AUDIO_PATH", "The selected path is not a supported absolute audio-file path.");
   }
   return filePath;
-};
-
-const requireDirectoryPath = (value: unknown): string => {
-  const directoryPath = parseDragPath(value);
-  if (!path.isAbsolute(directoryPath)) throw new ContractError("INVALID_LIBRARY_REQUEST", "The library folder path is invalid.");
-  return directoryPath;
 };
 
 const optionalLabel = (value: unknown): LibraryLabelColor | undefined => {
@@ -91,7 +85,7 @@ const preparedRequest = (value: unknown): PreparedAudioWriteRequest => {
   }
   return {
     sourceId: requireId(request.sourceId, "Source ID"),
-    displayName: requireId(request.displayName, "Display name"),
+    displayName: requireDisplayName(request.displayName),
     kind: request.kind,
     bytes,
     projectId: requireId(request.projectId, "Project ID"),
@@ -142,7 +136,7 @@ const freesoundDownloadRequest = (value: unknown): FreesoundDownloadRequest => {
     operationId: requireOperationId(request.operationId),
     url,
     sourceId: requireId(request.sourceId, "Source ID"),
-    displayName: requireId(request.displayName, "Display name"),
+    displayName: requireDisplayName(request.displayName),
     creator: request.creator === undefined ? undefined : requireId(request.creator, "Creator"),
     license: request.license === undefined ? undefined : requireId(request.license, "License"),
     sourceUrl: request.sourceUrl === undefined ? undefined : validateFreesoundAudioUrl(request.sourceUrl),
@@ -174,7 +168,7 @@ const cloudSfxMediaRequest = (value: unknown, displayName = false): CloudSfxMedi
   return {
     operationId: requireOperationId(request.operationId),
     sourceId: id,
-    displayName: displayName ? requireId(request.displayName, "Display name") : undefined,
+    displayName: displayName ? requireDisplayName(request.displayName) : undefined,
   };
 };
 
@@ -258,14 +252,14 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
   handle("storage:get-info", () => safe<StorageInfo>(async () => getStorage().info));
   handle("storage:get-preferences", () => safe<PortablePreferences | null>(async () =>
     (await getStorage().readPreferences<PortablePreferences>()) ?? null));
-  handle("storage:save-preferences", (_event: unknown, value: unknown) => safe(async () => {
-    await getStorage().writePreferences(parsePortablePreferences(value));
+  handle("storage:save-preferences", (_event: unknown, value: unknown, base: unknown) => safe(async () => {
+    await getStorage().writePreferences(parsePortablePreferences(value), base == null ? undefined : parsePortablePreferences(base));
     return { saved: true as const };
   }));
   handle("storage:get-library-metadata", () => safe<PortableLibraryMetadata | null>(async () =>
     (await getStorage().readLibraryMetadata<PortableLibraryMetadata>()) ?? null));
-  handle("storage:save-library-metadata", (_event: unknown, value: unknown) => safe(async () => {
-    await getStorage().writeLibraryMetadata(parsePortableLibraryMetadata(value));
+  handle("storage:save-library-metadata", (_event: unknown, value: unknown, base: unknown) => safe(async () => {
+    await getStorage().writeLibraryMetadata(parsePortableLibraryMetadata(value), base == null ? undefined : parsePortableLibraryMetadata(base));
     return { saved: true as const };
   }));
   handle("storage:change-location", () => safe<StorageInfo | null>(async () => {
@@ -302,16 +296,6 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
   }));
   handle("resolve:place-sfx", (_event: unknown, value: unknown) =>
     safe(() => getHost().placeSfx(parseResolveSfxPlacementRequest(value))));
-  handle("audio:choose-wav", () => safe<SelectedAudioFile | null>(async () => {
-    const selection = await dialog.showOpenDialog({
-      title: "Select a WAV for the Resolve feasibility test",
-      buttonLabel: "Select WAV",
-      properties: ["openFile"],
-      filters: [{ name: "Wave audio", extensions: ["wav"] }],
-    });
-    const selectedPath = selection.canceled ? undefined : selection.filePaths[0];
-    return selectedPath ? { path: selectedPath, name: path.basename(selectedPath) } : null;
-  }));
   ipcMain.on("audio:start-drag", async (event: any, value: unknown) => {
     try {
       if (!isTrustedUiSender(event)) throw new ContractError("UNTRUSTED_SENDER", "Only the SoundDesigner window can start a drag.");
@@ -336,7 +320,7 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
     const extension = request.kind === "downloads"
       ? (path.extname(request.displayName).slice(1).toLowerCase() || "wav")
       : "wav";
-    if (!AUDIO_EXTENSIONS.has(extension)) throw new ContractError("INVALID_AUDIO_REQUEST", "The prepared audio extension is unsupported.");
+    if (!AUDIO_INPUT_EXTENSIONS.has(extension)) throw new ContractError("INVALID_AUDIO_REQUEST", "The prepared audio extension is unsupported.");
     const stem = safeFileName(path.basename(request.displayName, path.extname(request.displayName)));
     const id = stableId(request.sourceId);
     const outputPath = path.join(locations[request.kind], `${id}-${stem}.${extension}`);
@@ -434,7 +418,7 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
       await writeMetadata(locations.metadata, outputPath, metadata);
       return { path: outputPath, projectRoot: locations.root, size: cached.size, modifiedAt: cached.mtimeMs };
     }
-    return withCloudOperation(request.operationId, 12_000, async (signal) => {
+    return withCloudOperation(request.operationId, 120_000, async (signal) => {
       const bytes = await downloadCloudSfxAudio(request.sourceId, "download", signal);
       await writeAtomically(outputPath, bytes);
       await writeMetadata(locations.metadata, outputPath, metadata);
@@ -467,14 +451,13 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
     });
     return selection.canceled ? null : selection.filePaths[0] || null;
   }));
-  handle("library:scan-folder", (event: any, value: unknown) => safe<LibrarySnapshot>(() =>
-    getLibrary().addFolder(requireDirectoryPath(value),
-      (progress) => event.sender.send("library:scan-progress", progress))));
   handle("library:rescan", (event: any, value: unknown) => safe<LibrarySnapshot>(() =>
     getLibrary().rescan(value === undefined ? undefined : requireId(value, "Folder ID"),
       (progress) => event.sender.send("library:scan-progress", progress))));
   handle("library:remove-folder", (_event: unknown, value: unknown) =>
     safe<LibrarySnapshot>(() => getLibrary().removeFolder(requireId(value, "Folder ID"))));
+  handle("library:remove-sound", (_event: unknown, value: unknown) =>
+    safe<LibrarySnapshot>(() => getLibrary().removeSound(requireId(value, "Sound ID"))));
   handle("library:cancel-scan", () => safe(async () => ({ cancelled: getLibrary().cancelScan() })));
   handle("library:set-sound-favorite", (_event: unknown, value: unknown) => safe<LibrarySnapshot>(() => {
     if (!value || typeof value !== "object") throw new ContractError("INVALID_LIBRARY_REQUEST", "Favorite request is invalid.");

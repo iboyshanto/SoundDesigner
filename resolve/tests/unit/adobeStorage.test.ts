@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import fs from "node:fs";
-import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -180,16 +179,13 @@ describe("Adobe portable storage", () => {
     const manifest = path.join(pointer, "sounddesigner.json");
     const previous = await readFile(manifest, "utf8");
     const failure = Object.assign(new Error("Rename blocked"), { code: "EACCES" });
-    const source = (await readFile(new URL("../../src/main/services/storageService.ts", import.meta.url), "utf8")).replaceAll("\r", "");
-    const body = source.match(/private async writeJson\(filePath: string, value: unknown\): Promise<void> \{\n([\s\S]*)\n  \}\n\}/)?.[1];
-    expect(body).toBeDefined();
-    const commit = new Function("writeFile", "rename", "rm", "process", "filePath", "value", `return (async () => { ${body} })();`);
-    await expect(commit(fsPromises.writeFile, async () => { throw failure; }, fsPromises.rm, process, manifest, { keep: false })).rejects.toThrow("Rename blocked");
-    expect(await readFile(manifest, "utf8")).toBe(previous);
     const renameSync = spyOn(fs, "renameSync").mockImplementation(() => { throw failure; });
     try {
+      await expect(resolve.writePreferences({ keep: false })).rejects.toThrow("Rename blocked");
+      expect(await readFile(manifest, "utf8")).toBe(previous);
       await expect(adobe.savePreferences({ keep: false } as any)).rejects.toThrow("Rename blocked");
       expect(await readFile(manifest, "utf8")).toBe(previous);
+      expect((await readdir(pointer)).filter((name) => name.includes(".tmp-"))).toEqual([]);
     } finally { renameSync.mockRestore(); }
   });
   test("resets the old inferred Adobe central default once and preserves subsequent explicit choices", async () => {

@@ -1,13 +1,3 @@
-import {
-  helloVoid,
-  helloError,
-  helloStr,
-  helloNum,
-  helloArrayStr,
-  helloObj,
-} from "../utils/samples";
-export { helloError, helloStr, helloNum, helloArrayStr, helloObj, helloVoid };
-
 type InsertAudioRequest = {
   path: string;
   name: string;

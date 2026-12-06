@@ -1,6 +1,6 @@
 import { company, displayName, version } from "../../../shared/shared";
-import { dispatchTS, openLinkInBrowser } from "./bolt";
-import { keyRegisterOverride, dropDisable } from "./cep";
+import { openLinkInBrowser } from "./bolt";
+import { dropDisable } from "./cep";
 
 const buildFlyoutMenu = () => {
   const menu = `<Menu>
@@ -85,6 +85,5 @@ const buildContextMenu = () => {
 export const initializeCEP = () => {
   buildFlyoutMenu();
   buildContextMenu();
-  // keyRegisterOverride(); // Capture all Key Events Possible (many limitations on MacOS)
   dropDisable(); // to prevent drop files on panel and taking over
 };

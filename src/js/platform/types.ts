@@ -71,9 +71,10 @@ export interface SoundDesignerPlatform {
     saveFreesoundApiKey(value: string): Promise<PlatformResult<{ saved: true }>>;
     getInfo(): Promise<PlatformResult<PlatformStorageInfo>>;
     getPreferences(): Promise<PlatformResult<PlatformPortablePreferences | null>>;
-    savePreferences(value: PlatformPortablePreferences): Promise<PlatformResult<{ saved: true }>>;
+    // base: the value last read; fields unchanged from it keep the stored (possibly newer) value.
+    savePreferences(value: PlatformPortablePreferences, base?: PlatformPortablePreferences | null): Promise<PlatformResult<{ saved: true }>>;
     getLibraryMetadata(): Promise<PlatformResult<unknown | null>>;
-    saveLibraryMetadata(value: unknown): Promise<PlatformResult<{ saved: true }>>;
+    saveLibraryMetadata(value: unknown, base?: unknown): Promise<PlatformResult<{ saved: true }>>;
     changeLocation(): Promise<PlatformResult<PlatformStorageInfo | null>>;
     setAudioStorageMode?(mode: AudioStorageMode): Promise<PlatformResult<PlatformStorageInfo>>;
     getProjectRoot(project: HostProjectContext): Promise<PlatformResult<string>>;
@@ -85,6 +86,7 @@ export interface SoundDesignerPlatform {
     chooseFolder(): Promise<PlatformResult<string | null>>;
     rescan(folderId?: string): Promise<PlatformResult<PlatformLibrarySnapshot>>;
     removeFolder(folderId: string): Promise<PlatformResult<PlatformLibrarySnapshot>>;
+    removeSound(soundId: string): Promise<PlatformResult<PlatformLibrarySnapshot>>;
     setSoundFavorite(soundId: string, favorite: boolean): Promise<PlatformResult<PlatformLibrarySnapshot>>;
     setFolderPinned(nodeId: string, pinned: boolean): Promise<PlatformResult<PlatformLibrarySnapshot>>;
     setSoundLabel(soundId: string, labelColor?: LabelColor): Promise<PlatformResult<PlatformLibrarySnapshot>>;

@@ -1,7 +1,7 @@
 import { fs, path } from "../lib/cep/node";
 import { csi } from "../lib/utils/bolt";
 import { platform } from "../platform/client";
-import { nativePathKey as normalizedNativePathKey } from "../platform/nativePaths";
+import { nativePathKey as normalizedNativePathKey, pathId } from "../platform/nativePaths";
 import type { AccentName, LibraryFolder, LibraryTreeNode, ScanProgress, SoundFile } from "./types";
 
 const AUDIO_EXTENSIONS: { [extension: string]: boolean } = {
@@ -183,6 +183,16 @@ const nativePathKey = (nativePath: string) => {
 export const sameNativePath = (first: string, second: string) =>
   nativePathKey(first) === nativePathKey(second);
 
+const pathInside = (child: string, parent: string) =>
+  child.length > parent.length && child.startsWith(parent) && (/[\\/]$/.test(parent) || /[\\/]/.test(child[parent.length]));
+
+// True when the paths are the same, or one folder contains the other.
+export const nativePathsOverlap = (first: string, second: string) => {
+  const firstKey = nativePathKey(first);
+  const secondKey = nativePathKey(second);
+  return firstKey === secondKey || pathInside(firstKey, secondKey) || pathInside(secondKey, firstKey);
+};
+
 const hashString = (value: string) => {
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
@@ -237,7 +247,7 @@ const soundFromMetadata = (
   const fileName = fileNameFromPath(filePath);
   const name = fileName.slice(0, Math.max(0, fileName.length - extension.length - 1));
   return {
-    id: `file-${hashString(filePath)}`,
+    id: `file-${pathId(nativePathKey(filePath))}`,
     folderId: folder.id,
     directoryId: directory.id,
     name,
@@ -258,7 +268,7 @@ const soundFromPath = (filePath: string, stat: import("fs").Stats, folder: Libra
 export const waitForPanelPaint = () => new Promise<void>((resolve) => window.setTimeout(resolve, 18));
 
 const createTreeNode = (rootId: string, name: string, nodePath: string): LibraryTreeNode => ({
-  id: nodePath === rootId ? rootId : `directory-${hashString(nodePath)}`,
+  id: nodePath === rootId ? rootId : `directory-${pathId(nativePathKey(nodePath))}`,
   rootId,
   name,
   path: nodePath,
@@ -294,7 +304,7 @@ const scanFolderWithNode = async (
   }
   if (!rootStat.isDirectory()) throw new Error("The selected path is not a folder.");
 
-  const rootId = `folder-${hashString(folderPath)}`;
+  const rootId = `folder-${pathId(nativePathKey(folderPath))}`;
   const rootName = path.basename(folderPath) || folderNameFromPath(folderPath) || folderPath;
   const tree = createTreeNode(rootId, rootName, folderPath);
   tree.id = rootId;
@@ -443,7 +453,7 @@ const scanFolderWithCep = async (
     throw new Error("The CEP filesystem fallback is unavailable.");
   }
 
-  const rootId = `folder-${hashString(folderPath)}`;
+  const rootId = `folder-${pathId(nativePathKey(folderPath))}`;
   const rootName = folderNameFromPath(folderPath) || folderPath;
   const tree = createTreeNode(rootId, rootName, folderPath);
   tree.id = rootId;

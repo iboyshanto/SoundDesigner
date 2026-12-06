@@ -26,6 +26,12 @@ const nativeKey = (value: string) => {
   return nativePathKey(path.resolve(value), path.sep === "\\");
 };
 
+// Nested roots would index the same files twice under different folders.
+const inside = (parent: string, child: string) => {
+  const relative = path.relative(nativeKey(parent), nativeKey(child));
+  return !relative.startsWith("..") && !path.isAbsolute(relative);
+};
+
 const findNode = (nodes: LibraryTreeNode[], id: string): LibraryTreeNode | null => {
   for (const node of nodes) {
     if (node.id === id) return node;
@@ -140,6 +146,8 @@ export class AdobeLibraryService {
       const folderPath = chooseLibraryFolder();
       if (!folderPath) return null;
       await this.load();
+      const existing = this.document.snapshot.folders.find((folder) => inside(folder.path, folderPath) || inside(folderPath, folder.path));
+      if (existing && nativeKey(existing.path) !== nativeKey(folderPath)) throw new Error(`That folder overlaps the indexed folder "${existing.name}". Remove one of them first.`);
       await this.replaceFolder(folderPath, this.document.snapshot.folders.length);
       await this.save();
       return this.snapshot();
@@ -153,8 +161,14 @@ export class AdobeLibraryService {
         ? this.document.snapshot.folders.filter((folder) => folder.id === folderId)
         : [...this.document.snapshot.folders];
       if (folderId && !folders.length) throw new Error("The selected library folder no longer exists.");
-      for (let index = 0; index < folders.length; index += 1) await this.replaceFolder(folders[index].path, index);
-      await this.save();
+      // One offline drive must not block rescanning the others; its previous index is kept.
+      let failure: unknown;
+      let rescanned = 0;
+      for (let index = 0; index < folders.length; index += 1) {
+        try { await this.replaceFolder(folders[index].path, index); rescanned += 1; } catch (error) { failure ??= error; }
+      }
+      if (rescanned) await this.save();
+      if (failure) throw failure;
       return this.snapshot();
     });
   }
@@ -168,6 +182,15 @@ export class AdobeLibraryService {
       this.document.snapshot.updatedAt = Date.now();
       await this.save();
       return this.snapshot();
+    });
+  }
+
+  async removeSound(soundId: string): Promise<PlatformLibrarySnapshot> {
+    return this.exclusive(async () => {
+      await this.load();
+      if (!this.document.snapshot.sounds.some((sound) => sound.id === soundId)) throw new Error("The selected sound no longer exists in the library index.");
+      this.document.snapshot.sounds = this.document.snapshot.sounds.filter((sound) => sound.id !== soundId);
+      return this.finishMutation();
     });
   }
 

@@ -2,7 +2,7 @@
   import Icon from "./Icon.svelte";
   import type { LibraryFolder, LibraryTreeNode, SoundFile } from "../types";
   import type { SfxAnalysis, SfxDensity, SfxIntensity, SfxKind, SfxScope, SfxStyle } from "../sfxAssistant";
-  import { rankSfxSounds, soundPeakOffset } from "../sfxAssistant";
+  import { soundPeakOffset, suggestSfx } from "../sfxAssistant";
   import { analyzeAfterEffectsSfx, placeAfterEffectsSfx } from "../hostBridge";
   import { fileUrl } from "../library";
   import { detectHost } from "../hostBridge";
@@ -99,12 +99,7 @@
         cloudSounds = Array.from(found.values());
         if (searches.some(outcome => outcome.status === "rejected")) cloudNote = "Some cloud suggestions are unavailable. Local suggestions remain available.";
       }
-      const used: Record<string, number> = {};
-      choicesByMoment = analysis.moments.map(moment => {
-        const ranked = rankSfxSounds(moment, availableSounds, used, style, pinnedDirectories, intensity);
-        if (ranked[0]) used[ranked[0].id] = (used[ranked[0].id] || 0) + 1;
-        return ranked;
-      });
+      choicesByMoment = suggestSfx(analysis.moments, availableSounds, style, pinnedDirectories, intensity);
       selectedIds = choicesByMoment.map(choices => choices[0]?.id || null);
       disabled = analysis.moments.map(() => false);
       if (!analysis.moments.length) error = "No matching animation moments. Try a wider scope or more sound types.";

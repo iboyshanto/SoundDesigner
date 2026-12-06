@@ -1,6 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { app, BrowserWindow, dialog, Menu, nativeImage, protocol } from "electron";
 import { PLUGIN_ID } from "../shared/types";
@@ -160,6 +160,13 @@ const initializeStorage = async (): Promise<boolean> => {
     selectedRoot = selection.canceled ? undefined : selection.filePaths[0];
   }
   if (choice.response === 1 && !selectedRoot) return false;
+  if (selectedRoot) {
+    // Same rules as StorageService.changeRoot; startup errors are shown in a dialog.
+    const resolved = path.resolve(selectedRoot);
+    const dataRelative = path.relative(pointerDirectory, resolved);
+    if (!dataRelative || (!dataRelative.startsWith("..") && !path.isAbsolute(dataRelative))) throw new ResolveHostError("INVALID_STORAGE_PATH", "Choose a folder outside SoundDesigner application data.");
+    if ((await readdir(resolved).catch(() => [])).length && !await storage.hasManifest(resolved)) throw new ResolveHostError("STORAGE_FOLDER_NOT_EMPTY", "Choose an empty folder or an existing SoundDesigner folder.");
+  }
   await storage.initialize(selectedRoot);
   return true;
 };

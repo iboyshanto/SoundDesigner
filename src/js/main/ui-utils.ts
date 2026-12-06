@@ -1,10 +1,13 @@
 import type { HostApp, LibraryTreeNode } from "./types";
 
-export const formatDuration = (seconds: number) => {
+// precision fixes the decimals and zero-pads seconds (0:05.00); by default short sounds get 2 decimals, others 1.
+export const formatDuration = (seconds: number, precision?: number) => {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-  const minutes = Math.floor(safe / 60);
-  const remainder = safe - minutes * 60;
-  return `${minutes}:${remainder.toFixed(safe < 10 ? 2 : 1).padStart(4, "0")}`;
+  const digits = precision ?? (safe < 10 ? 2 : 1);
+  // Round before splitting so 59.97 s reads 1:00.0, not 0:60.0.
+  const rounded = Math.round(safe * 10 ** digits) / 10 ** digits;
+  const minutes = Math.floor(rounded / 60);
+  return `${minutes}:${(rounded - minutes * 60).toFixed(digits).padStart(precision === undefined ? 4 : digits + 3, "0")}`;
 };
 
 export const formatSize = (bytes: number) => {

@@ -88,11 +88,16 @@ export const rankSfxSounds = (moment: SfxMoment, sounds: SoundFile[], used: Reco
   return alternatives.slice(0, 12).map(item => item.sound);
 };
 
+// Ranked choices per moment; the first is the suggestion. Repeated picks are penalised across moments.
 export const suggestSfx = (moments: SfxMoment[], sounds: SoundFile[], style: SfxStyle = "mixed", pinnedDirectories: Set<string> = new Set(), intensity: SfxIntensity = "medium") => {
   const used: Record<string, number> = {};
+  const byType = new Map<SfxKind, SoundFile[]>();
   return moments.map(moment => {
-    const match = rankSfxSounds(moment, sounds, used, style, pinnedDirectories, intensity)[0] || null;
-    if (match) used[match.id] = (used[match.id] || 0) + 1;
-    return match;
+    let candidates = byType.get(moment.type);
+    // Filter the library by type once, not once per moment.
+    if (!candidates) byType.set(moment.type, candidates = sounds.filter(sound => terms[moment.type].test(`${sound.name} ${sound.tags.join(" ")}`)));
+    const ranked = rankSfxSounds(moment, candidates, used, style, pinnedDirectories, intensity);
+    if (ranked[0]) used[ranked[0].id] = (used[ranked[0].id] || 0) + 1;
+    return ranked;
   });
 };

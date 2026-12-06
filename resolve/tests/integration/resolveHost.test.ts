@@ -53,6 +53,7 @@ const createMock = (synchronous = false) => {
     2: [],
   };
   let bin: any = null;
+  const clipProperties: Record<string, string> = {};
   const rootFolder = {
     GetClipList: async () => rootClips,
     GetSubFolderList: async () => bin ? [bin] : [],
@@ -62,6 +63,7 @@ const createMock = (synchronous = false) => {
     GetUniqueId: async () => { clipIdLookups++; return id; },
     SetName: async function (value: string) { this.clipName = value; return true; },
     GetClipProperty: async (name?: string) => {
+      if (name !== undefined && name in clipProperties) return clipProperties[name];
       if (name === "File Path") return filePath;
       if (name === "Duration") return "00:00:04:04";
       if (name === undefined) return { "File Path": filePath, Duration: "00:00:04:04" };
@@ -186,6 +188,7 @@ const createMock = (synchronous = false) => {
     movedClips,
     trackItems,
     workflowCalls,
+    clipProperties,
     getCurrentFolder: () => currentFolder,
     getFolderSelections: () => folderSelections,
     getClipIdLookups: () => clipIdLookups,
@@ -341,6 +344,24 @@ describe("Resolve host adapter", () => {
     const result = await host.insertAtPlayhead({ preparedPath: file, displayName: "Clean name", channelMode: "stereo" });
     expect(result.trackIndex).toBe(3);
     expect(mock.appendCalls[0][0]).toMatchObject({ trackIndex: 3, recordFrame: 86400 });
+  });
+
+  test("measures clip length at the clip's own FPS and adds a track when the duration is unknown", async () => {
+    const file = await wavFixture();
+    const laterItem = { GetStart: async () => 86500, GetEnd: async () => 86600, GetMediaPoolItem: async () => null };
+    // 00:00:04:04 is 100 frames at the 24 fps timeline rate but 104 timeline frames at a 12 fps clip rate.
+    const atClipRate = createMock();
+    atClipRate.clipProperties.FPS = "12";
+    atClipRate.trackItems[2].push(laterItem);
+    expect((await new NativeResolveHost(atClipRate.workflow, "com.sound.designer.resolve").insertAtPlayhead({ preparedPath: file, displayName: "Clip rate", channelMode: "stereo" })).trackIndex).toBe(3);
+    const atTimelineRate = createMock();
+    atTimelineRate.trackItems[2].push(laterItem);
+    expect((await new NativeResolveHost(atTimelineRate.workflow, "com.sound.designer.resolve").insertAtPlayhead({ preparedPath: file, displayName: "Timeline rate", channelMode: "stereo" })).trackIndex).toBe(2);
+    const unknown = createMock();
+    unknown.clipProperties.Duration = "not a timecode";
+    const host = new NativeResolveHost(unknown.workflow, "com.sound.designer.resolve");
+    expect((await host.insertAtPlayhead({ preparedPath: file, displayName: "Unknown", channelMode: "stereo" })).trackIndex).toBe(3);
+    await expect(host.insertAtPlayhead({ preparedPath: file, displayName: "Unknown", channelMode: "stereo", trackIndex: 2 })).rejects.toMatchObject({ code: "CLIP_DURATION_UNKNOWN" });
   });
 
   test("rejects an operation after the active project changes", async () => {

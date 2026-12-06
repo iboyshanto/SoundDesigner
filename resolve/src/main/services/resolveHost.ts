@@ -48,14 +48,17 @@ const clipFilePath = async (item: NativeProxy): Promise<string> => {
   return typeof candidate === "string" ? candidate : "";
 };
 
+// Returns the clip length in timeline frames, or null when Resolve does not report a usable duration.
 const clipDurationFrames = async (item: NativeProxy, frameRate: number): Promise<number | null> => {
   const direct = await item.GetClipProperty("Duration");
   const duration = typeof direct === "string" && direct
     ? direct
     : String(((await item.GetClipProperty()) || {}).Duration || "");
   if (!duration) return null;
+  let clipRate = frameRate;
+  try { clipRate = parseFrameRate(await item.GetClipProperty("FPS")); } catch { /* Audio-only clips may omit FPS. */ }
   try {
-    return Math.max(1, timecodeToFrames(duration, frameRate));
+    return Math.max(1, Math.ceil(timecodeToFrames(duration, clipRate) * frameRate / clipRate));
   } catch {
     return null;
   }
@@ -267,13 +270,27 @@ export class NativeResolveHost implements ResolveHostAdapter {
     return null;
   }
 
+  private async mediaPoolIndex(folder: NativeProxy, index = new Map<string, NativeProxy>()): Promise<Map<string, NativeProxy>> {
+    for (const clip of (await folder.GetClipList()) || []) {
+      const clipPath = await clipFilePath(clip);
+      if (clipPath && !index.has(normalizeNativePath(clipPath))) index.set(normalizeNativePath(clipPath), clip);
+    }
+    for (const child of (await folder.GetSubFolderList()) || []) await this.mediaPoolIndex(child, index);
+    return index;
+  }
+
   private async nameClip(item: NativeProxy, displayName: string): Promise<void> {
     if (typeof item.SetName === "function" && !(await item.SetName(displayName))) {
       throw new ResolveHostError("CLIP_RENAME_FAILED", "Resolve could not apply the audio clip name.");
     }
   }
 
-  private async importInsideMutation(project: NativeProxy, request: ImportAudioRequest, forDrag = false): Promise<{ result: ImportedAudio; item: NativeProxy }> {
+  private async importInsideMutation(
+    project: NativeProxy,
+    request: ImportAudioRequest,
+    forDrag = false,
+    batch?: { index?: Map<string, NativeProxy> },
+  ): Promise<{ result: ImportedAudio; item: NativeProxy }> {
     const filePath = await this.validateWavPath(request.path);
     const mediaPool = await project.GetMediaPool();
     const currentFolder = forDrag ? null : await mediaPool.GetCurrentFolder();
@@ -288,7 +305,10 @@ export class NativeResolveHost implements ResolveHostAdapter {
         return { result: { mediaPoolItemId: String(await existing.GetUniqueId()), existing: true }, item: existing };
       }
       const root = await mediaPool.GetRootFolder();
-      const misplaced = await this.findClipInTree(root, filePath);
+      // A batch walks the Media Pool once instead of once per placement.
+      const misplaced = batch
+        ? (batch.index ??= await this.mediaPoolIndex(root)).get(normalizeNativePath(filePath)) ?? null
+        : await this.findClipInTree(root, filePath);
       if (misplaced) {
         if (typeof mediaPool.MoveClips !== "function" || !(await mediaPool.MoveClips([misplaced], folder))) {
           throw new ResolveHostError("BIN_MOVE_FAILED", "Resolve could not move the audio into the SoundDesigner Media Pool bin.");
@@ -339,15 +359,15 @@ export class NativeResolveHost implements ResolveHostAdapter {
     durationFrames: number | null,
   ): Promise<number> {
     const count = Number(await timeline.GetTrackCount("audio")) || 0;
-    const candidates = requested ? [requested] : Array.from({ length: count }, (_, index) => index + 1);
+    // Unknown duration means occupancy cannot be checked, so no existing track is reused.
+    const candidates = !durationFrames ? [] : requested ? [requested] : Array.from({ length: count }, (_, index) => index + 1);
     for (const index of candidates) {
       if (index < 1 || index > count) continue;
       const enabled = await timeline.GetIsTrackEnabled("audio", index);
       const locked = await timeline.GetIsTrackLocked("audio", index);
       const subtype = String((await timeline.GetTrackSubType("audio", index)) || "").toLocaleLowerCase("en-US");
       if (!enabled || locked || subtype !== channelMode) continue;
-      if (!durationFrames) continue;
-      const insertEnd = recordFrame + durationFrames;
+      const insertEnd = recordFrame + durationFrames!;
       const items = (await timeline.GetItemListInTrack("audio", index)) || [];
       let occupied = false;
       for (const timelineItem of items) {
@@ -359,6 +379,9 @@ export class NativeResolveHost implements ResolveHostAdapter {
         }
       }
       if (!occupied) return index;
+    }
+    if (requested && !durationFrames) {
+      throw new ResolveHostError("CLIP_DURATION_UNKNOWN", `Resolve did not report the clip duration, so audio track ${requested} cannot be checked for overlaps.`);
     }
     if (requested) {
       throw new ResolveHostError(
@@ -594,6 +617,7 @@ export class NativeResolveHost implements ResolveHostAdapter {
       const frameRate = parseFrameRate(await timeline.GetSetting("timelineFrameRate"));
       const validatedPaths = await Promise.all(request.placements.map((placement) => this.validateWavPath(placement.preparedPath)));
       let placed = 0;
+      const batch: { index?: Map<string, NativeProxy> } = {};
       try {
         for (let index = 0; index < request.placements.length; index += 1) {
           const placement = request.placements[index];
@@ -601,7 +625,7 @@ export class NativeResolveHost implements ResolveHostAdapter {
             path: validatedPaths[index],
             sourceId: placement.sourceId,
             displayName: `SoundDesigner SFX · ${placement.displayName}`,
-          });
+          }, false, batch);
           const durationFrames = await clipDurationFrames(item, frameRate);
           const trackIndex = await this.chooseTrack(timeline, undefined, placement.channelMode, placement.recordFrame, durationFrames);
           await this.assertContext(expected);

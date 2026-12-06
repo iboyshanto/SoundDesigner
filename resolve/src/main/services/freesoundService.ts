@@ -1,4 +1,5 @@
 import { ContractError } from "../../shared/contracts";
+import { AUDIO_INPUT_EXTENSIONS } from "../../shared/audioFormats";
 
 const FREESOUND_HOSTS = new Set(["freesound.org", "www.freesound.org", "cdn.freesound.org"]);
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
@@ -30,17 +31,22 @@ export const validateFreesoundAudioUrl = (value: string): string => trustedUrl(v
 
 export const extensionFromFreesoundUrl = (value: string): string => {
   const extension = new URL(validateFreesoundAudioUrl(value)).pathname.split(".").pop()?.toLowerCase() || "mp3";
-  return new Set(["aac", "aif", "aiff", "flac", "m4a", "mp3", "ogg", "opus", "wav"]).has(extension)
+  return AUDIO_INPUT_EXTENSIONS.has(extension)
     ? extension
     : "mp3";
 };
 
-const responseBytes = async (response: Response, limit: number): Promise<Uint8Array> => {
-  const declared = Number(response.headers.get("content-length") || 0);
-  if (declared > limit) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Freesound returned more data than SoundDesigner can safely process.");
+export const responseBytes = async (
+  response: Response,
+  limit: number,
+  source = "Freesound",
+  onProgress?: (receivedBytes: number, totalBytes?: number) => void,
+): Promise<Uint8Array> => {
+  const total = Number(response.headers.get("content-length") || 0) || undefined;
+  if (total && total > limit) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", `${source} returned more data than SoundDesigner can safely process.`);
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.byteLength || bytes.byteLength > limit) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Freesound returned an empty or oversized response.");
+    if (!bytes.byteLength || bytes.byteLength > limit) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", `${source} returned an empty or oversized response.`);
     return bytes;
   }
   const reader = response.body.getReader();
@@ -52,14 +58,16 @@ const responseBytes = async (response: Response, limit: number): Promise<Uint8Ar
     length += value.byteLength;
     if (length > limit) {
       await reader.cancel();
-      throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Freesound returned an empty or oversized response.");
+      throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", `${source} returned an empty or oversized response.`);
     }
     chunks.push(value);
+    onProgress?.(length, total);
   }
-  if (!length) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Freesound returned an empty or oversized response.");
+  if (!length) throw new ContractError("REMOTE_RESPONSE_EMPTY", `${source} returned an empty response.`);
   const bytes = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  onProgress?.(length, total || length);
   return bytes;
 };
 
@@ -105,33 +113,5 @@ export const downloadFreesoundAudio = async (
     source = validateFreesoundAudioUrl(new URL(location, source).toString());
   }
   assertResponse(response, "Freesound download");
-  const total = Number(response.headers.get("content-length") || 0) || undefined;
-  if (total && total > maximumBytes) {
-    throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "This Freesound preview is too large to process safely.");
-  }
-  if (!response.body) return responseBytes(response, maximumBytes);
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    received += value.byteLength;
-    if (received > maximumBytes) {
-      await reader.cancel();
-      throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "This Freesound preview is too large to process safely.");
-    }
-    chunks.push(value);
-    onProgress(received, total);
-  }
-  if (!received) throw new ContractError("FREESOUND_EMPTY_AUDIO", "Freesound returned an empty audio preview.");
-  const bytes = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  onProgress(received, total || received);
-  return bytes;
+  return responseBytes(response, maximumBytes, "Freesound", onProgress);
 };

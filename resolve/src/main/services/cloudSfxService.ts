@@ -1,5 +1,6 @@
 import { ContractError } from "../../shared/contracts";
 import type { CloudSfxSearchItem } from "../../shared/types";
+import { responseBytes } from "./freesoundService";
 
 export const CLOUD_SFX_ORIGIN = "https://aiscorpionsfx.com";
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
@@ -46,34 +47,6 @@ export const driveReferenceId = (value: unknown): string => {
   return id;
 };
 
-const responseBytes = async (response: Response, limit: number): Promise<Uint8Array> => {
-  const declared = Number(response.headers.get("content-length") || 0);
-  if (declared > limit) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Cloud SFX returned more data than SoundDesigner can safely process.");
-  if (!response.body) {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.byteLength || bytes.byteLength > limit) throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Cloud SFX returned an empty or oversized response.");
-    return bytes;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > limit) {
-      await reader.cancel();
-      throw new ContractError("REMOTE_RESPONSE_TOO_LARGE", "Cloud SFX returned more data than SoundDesigner can safely process.");
-    }
-    chunks.push(value);
-  }
-  if (!length) throw new ContractError("CLOUD_SFX_EMPTY_RESPONSE", "Cloud SFX returned an empty response.");
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return bytes;
-};
-
 const request = async (url: string, signal: AbortSignal, accept: string, limit: number): Promise<Uint8Array> => {
   const response = await fetch(url, {
     headers: { Accept: accept, "User-Agent": "SoundDesigner Resolve" },
@@ -81,7 +54,7 @@ const request = async (url: string, signal: AbortSignal, accept: string, limit: 
     signal,
   });
   if (!response.ok) throw new ContractError("CLOUD_SFX_REQUEST_FAILED", `Cloud SFX request failed (HTTP ${response.status}).`);
-  return responseBytes(response, limit);
+  return responseBytes(response, limit, "Cloud SFX");
 };
 
 const requestJson = async (url: string, path: Parameters<typeof validateCloudSfxUrl>[1], signal: AbortSignal): Promise<unknown> => {

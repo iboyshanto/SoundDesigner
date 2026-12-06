@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { displayLabelColor, LABEL_COLORS, labelColorName, labelColorOrder, labelColorValue } from "../src/js/main/labels";
 import type { LabelColor } from "../src/js/main/types";
+import { formatDuration } from "../src/js/main/ui-utils";
 
 const legacyColors: LabelColor[] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
 const allowed = ([r, g, b]: number[]) => (r === g && b >= g && b - g <= 8) || (r < g && g < b);
@@ -85,4 +86,12 @@ test("Resolve reserves non-neutral colors for explicit action, active, media and
   for (const text of [[168, 168, 168], [128, 180, 144], [233, 189, 101], [239, 142, 134]]) {
     expect(contrast(text, [52, 52, 58])).toBeGreaterThanOrEqual(4.5);
   }
+});
+
+test("durations round before splitting minutes and seconds", () => {
+  expect(formatDuration(59.97)).toBe("1:00.0");
+  expect(formatDuration(5)).toBe("0:5.00");
+  expect(formatDuration(75.25)).toBe("1:15.3");
+  expect(formatDuration(5, 2)).toBe("0:05.00");
+  expect(formatDuration(59.997, 2)).toBe("1:00.00");
 });

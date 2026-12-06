@@ -15,9 +15,9 @@ const bridge: SoundDesignerBridge = {
     saveFreesoundApiKey: (value: string) => ipcRenderer.invoke("storage:save-freesound-api-key", value),
     getInfo: () => ipcRenderer.invoke("storage:get-info"),
     getPreferences: () => ipcRenderer.invoke("storage:get-preferences"),
-    savePreferences: (value: PortablePreferences) => ipcRenderer.invoke("storage:save-preferences", value),
+    savePreferences: (value: PortablePreferences, base?: PortablePreferences | null) => ipcRenderer.invoke("storage:save-preferences", value, base),
     getLibraryMetadata: () => ipcRenderer.invoke("storage:get-library-metadata"),
-    saveLibraryMetadata: (value: PortableLibraryMetadata) => ipcRenderer.invoke("storage:save-library-metadata", value),
+    saveLibraryMetadata: (value: PortableLibraryMetadata, base?: PortableLibraryMetadata | null) => ipcRenderer.invoke("storage:save-library-metadata", value, base),
     changeLocation: () => ipcRenderer.invoke("storage:change-location"),
   },
   resolve: {
@@ -29,7 +29,6 @@ const bridge: SoundDesignerBridge = {
     placeSfx: (request: ResolveSfxPlacementRequest) => ipcRenderer.invoke("resolve:place-sfx", request),
   },
   audio: {
-    chooseWav: () => ipcRenderer.invoke("audio:choose-wav"),
     startDrag: async (request: ImportAudioRequest) => {
       ipcRenderer.send("audio:start-drag", request);
       return { ok: true, data: { started: true } };
@@ -60,9 +59,9 @@ const bridge: SoundDesignerBridge = {
     getSnapshot: () => ipcRenderer.invoke("library:get-snapshot"),
     addFolder: () => ipcRenderer.invoke("library:add-folder"),
     chooseFolder: () => ipcRenderer.invoke("library:choose-folder"),
-    scanFolder: (path: string) => ipcRenderer.invoke("library:scan-folder", path),
     rescan: (folderId?: string) => ipcRenderer.invoke("library:rescan", folderId),
     removeFolder: (folderId: string) => ipcRenderer.invoke("library:remove-folder", folderId),
+    removeSound: (soundId: string) => ipcRenderer.invoke("library:remove-sound", soundId),
     cancelScan: () => ipcRenderer.invoke("library:cancel-scan"),
     setSoundFavorite: (soundId: string, favorite: boolean) => ipcRenderer.invoke("library:set-sound-favorite", { soundId, favorite }),
     setFolderPinned: (nodeId: string, pinned: boolean) => ipcRenderer.invoke("library:set-folder-pinned", { nodeId, pinned }),

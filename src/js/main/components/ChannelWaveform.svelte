@@ -7,6 +7,7 @@
     fallbackReal = false,
     progress = 0,
     zoom = 1,
+    viewStart = 0,
     reversed = false,
     selectionRange = null,
     reverseRange = null,
@@ -21,6 +22,7 @@
     fallbackReal?: boolean;
     progress?: number;
     zoom?: number;
+    viewStart?: number;
     reversed?: boolean;
     selectionRange?: { left: number; right: number } | null;
     reverseRange?: { start: number; end: number } | null;
@@ -54,9 +56,10 @@
     return peaks;
   };
 
-  const pathForChannel = (peaks: Float32Array, channelZoom: number, channelReversed: boolean) => {
+  const pathForChannel = (peaks: Float32Array, channelZoom: number, channelReversed: boolean, channelViewStart: number) => {
     const totalBins = Math.floor(peaks.length / 2);
     const visibleBins = Math.max(2, Math.floor(totalBins / channelZoom));
+    const firstBin = Math.max(0, Math.min(totalBins - visibleBins, Math.round(channelViewStart * totalBins)));
     const renderBins = Math.min(MAX_RENDER_POINTS, visibleBins);
     const points: Array<{ minimum: number; maximum: number }> = [];
     let absolutePeak = 0;
@@ -75,7 +78,8 @@
       const relativeEnd = Math.max(relativeStart + 1, Math.floor(((index + 1) * visibleBins) / renderBins));
       let minimum = 0;
       let maximum = 0;
-      for (let relative = relativeStart; relative < relativeEnd; relative += 1) {
+      for (let offset = relativeStart; offset < relativeEnd; offset += 1) {
+        const relative = firstBin + offset;
         let sourceIndex = channelReversed ? totalBins - relative - 1 : relative;
         if (!channelReversed && reverseStart >= 0 && relative >= reverseStart && relative < reverseEnd) {
           sourceIndex = reverseStart + reverseEnd - relative - 1;
@@ -127,9 +131,9 @@
     : [monoChannel]);
   let visibleChannelPaths = $derived(visibleChannels.map((channel, index) => ({
     index,
-    path: pathForChannel(channel, zoom, reversed),
+    path: pathForChannel(channel, zoom, reversed, viewStart),
   })));
-  let playedPercent = $derived(Math.max(0, Math.min(100, progress * 100)));
+  let playedPercent = $derived((progress - viewStart) * Math.max(1, zoom) * 100);
   let effectiveMode = $derived(effectiveChannelMode === "stereo" ? "Stereo" : "Mono");
 </script>
 
@@ -210,5 +214,5 @@
     {/if}
   {/if}
   {#if !loading}<span aria-live="polite" class="sr-only">Showing {effectiveMode.toLowerCase()} waveform</span>{/if}
-  <span class="channel-playhead" style:inset-inline-start={`${playedPercent}%`}>{#if progress > 0.02 && progress < 0.98}<i>{Math.round(progress * 100)}%</i>{/if}</span>
+  <span class="channel-playhead" style:display={playedPercent < 0 || playedPercent > 100 ? "none" : null} style:inset-inline-start={`${playedPercent}%`}>{#if progress > 0.02 && progress < 0.98}<i>{Math.round(progress * 100)}%</i>{/if}</span>
 </div>

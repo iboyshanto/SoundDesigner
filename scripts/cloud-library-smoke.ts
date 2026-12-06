@@ -30,6 +30,9 @@ globalThis.fetch = (async () => {
 assert.equal(await cloud.resolveCloudPreview(sounds[0]), "https://aiscorpionsfx.com/download.php?id=preview_test");
 assert.equal(await cloud.resolveCloudPreview(sounds[0]), "https://aiscorpionsfx.com/download.php?id=preview_test");
 assert.equal(mediaRequests, 1, "Resolved preview URLs should be cached");
+for (let index = 0; index < 16; index += 1) await cloud.resolveCloudPreview({ ...sounds[0], sourceId: `evict-${index}` });
+await cloud.resolveCloudPreview(sounds[0]);
+assert.equal(mediaRequests, 18, "The preview cache keeps 16 entries and evicts the oldest first");
 assert.equal(await cloud.resolveCloudDownload(sounds[0]), "https://aiscorpionsfx.com/download.php?id=full_test");
 globalThis.fetch = (async () => new Response(JSON.stringify({ download_url: "https://example.com/uc?id=bad" }), { status: 200 })) as typeof fetch;
 await assert.rejects(cloud.resolveCloudDownload(sounds[0]), /invalid download/);

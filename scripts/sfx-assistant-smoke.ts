@@ -16,5 +16,5 @@ assert.equal(rankSfxSounds(whoosh, library)[0].id, "b", "Whoosh event should mat
 assert.equal(rankSfxSounds(click, [sound("wrong", "Ambience", 2)])[0], undefined, "Unrelated audio must not be placed automatically");
 assert.equal(soundPeakOffset(library[0]), 0.2 / 3, "Peak alignment must use the cached real waveform");
 assert.equal(soundPeakOffset({ ...library[0], waveformReal: false }), 0, "Synthetic waveforms must not control alignment");
-assert.deepEqual(suggestSfx([click, whoosh], library).map(item => item?.id), ["a", "b"]);
+assert.deepEqual(suggestSfx([click, whoosh], library).map(choices => choices[0]?.id), ["a", "b"]);
 console.log("SFX Assistant matching tests passed.");
