@@ -58,8 +58,6 @@ export const findTreePath = (roots: LibraryTreeNode[], nodeId: string): LibraryT
   return [];
 };
 
-export const countTreeNodes = (node: LibraryTreeNode): number =>
-  1 + node.children.reduce((count, child) => count + countTreeNodes(child), 0);
 
 export const treeMatchesQuery = (node: LibraryTreeNode, query: string): boolean =>
   !query || node.name.toLowerCase().includes(query) || node.children.some((child) => treeMatchesQuery(child, query));

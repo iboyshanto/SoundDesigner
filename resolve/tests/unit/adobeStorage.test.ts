@@ -157,14 +157,14 @@ describe("Adobe portable storage", () => {
     await resolve.initialize(root);
     const adobe = new AdobeStorageService(pointer, root);
     await adobe.initialize();
-    const baseline = JSON.stringify(await resolve.readLibrary() ?? null);
+    const baseline = await resolve.readLibraryText();
     await adobe.saveLibrary({ from: "Adobe" }, baseline);
     await expect(resolve.writeLibrary({ from: "Resolve" }, baseline)).rejects.toThrow("changed in another window");
-    expect(await resolve.readLibrary()).toEqual({ from: "Adobe" });
-    const next = JSON.stringify(await adobe.getLibrary());
+    expect(JSON.parse(await resolve.readLibraryText())).toEqual({ from: "Adobe" });
+    const next = await adobe.getLibraryText();
     await resolve.writeLibrary({ from: "Resolve" }, next);
     await expect(adobe.saveLibrary({ from: "Adobe" }, next)).rejects.toThrow("changed in another window");
-    expect(await adobe.getLibrary()).toEqual({ from: "Resolve" });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ from: "Resolve" });
   });
   test("failed manifest replacement preserves the previous file in both hosts", async () => {
     const fixture = await mkdtemp(path.join(tmpdir(), "sounddesigner-save-failure-"));
@@ -199,13 +199,13 @@ describe("Adobe portable storage", () => {
     await writeFile(path.join(pointer, "adobe-audio-storage.json"), JSON.stringify({ version: 1, mode: "central" }));
     const adobe = new AdobeStorageService(pointer, root);
     expect((await adobe.initialize()).audioStorageMode).toBe("project");
-    expect(await adobe.getLibrary()).toEqual({ keep: true });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ keep: true });
     expect(JSON.parse(await readFile(path.join(pointer, "adobe-audio-storage.json"), "utf8"))).toEqual({ version: 2, mode: "project" });
     await adobe.setAudioStorageMode("central");
     await resolve.initialize();
     const reopened = new AdobeStorageService(pointer, root);
     expect((await reopened.initialize()).audioStorageMode).toBe("central");
-    expect(await reopened.getLibrary()).toEqual({ keep: true });
+    expect(JSON.parse(await reopened.getLibraryText())).toEqual({ keep: true });
   });
 
   test("cancelled or invalid folder selection preserves mode and library state", async () => {
@@ -236,8 +236,8 @@ describe("Adobe portable storage", () => {
       await expect(resolve.changeRoot(invalid)).rejects.toThrow("no valid backup");
       expect(adobe.info.audioStorageMode).toBe("project");
       expect(resolve.root).toBe(root);
-      expect(await adobe.getLibrary()).toEqual({ keep: true });
-      expect(await resolve.readLibrary()).toEqual({ keep: true });
+      expect(JSON.parse(await adobe.getLibraryText())).toEqual({ keep: true });
+      expect(JSON.parse(await resolve.readLibraryText())).toEqual({ keep: true });
     } finally { cep.fs = previousFs; }
   });
 
@@ -297,10 +297,10 @@ describe("Adobe portable storage", () => {
     await writeFile(path.join(adobePointer, "storage-location.json"), JSON.stringify({ version: 1, root }));
     const adobe = new AdobeStorageService(adobePointer, root);
     await adobe.initialize();
-    expect(await adobe.getLibrary()).toEqual({ keep: true });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ keep: true });
     const resolve = new StorageService(path.join(fixture, "resolve-data"), root);
     await resolve.initialize(root);
-    expect(await resolve.readLibrary()).toEqual({ keep: true });
+    expect(JSON.parse(await resolve.readLibraryText())).toEqual({ keep: true });
     expect(await readFile(path.join(root, "sounddesigner.json"), "utf8")).toBe("{broken");
     expect(await readFile(path.join(root, "Backups", "sounddesigner-100-1.json"), "utf8")).toBe(original);
   });
@@ -316,8 +316,8 @@ describe("Adobe portable storage", () => {
       resolve.initialize(root).then(() => resolve.writeLibrary({ keep: true })),
       adobe.initialize(),
     ]);
-    expect(await adobe.getLibrary()).toEqual({ keep: true });
-    expect(await resolve.readLibrary()).toEqual({ keep: true });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ keep: true });
+    expect(JSON.parse(await resolve.readLibraryText())).toEqual({ keep: true });
   });
 
   test("selects literal percent-named folders without URL-decoding native paths", async () => {
@@ -358,7 +358,7 @@ describe("Adobe portable storage", () => {
     await adobe.saveLibrary(document(2));
     expect((await library.getSnapshot()).updatedAt).toBe(2);
     await resolveStorage.writeLibrary(document(3));
-    expect((await adobe.getLibrary<{ snapshot: { updatedAt: number } }>())?.snapshot.updatedAt).toBe(3);
+    expect(JSON.parse(await adobe.getLibraryText())?.snapshot.updatedAt).toBe(3);
 
   });
 
@@ -413,7 +413,7 @@ describe("Adobe portable storage", () => {
     const central = await adobe.getProjectRoot(project);
     expect(central.startsWith(path.join(root, "Projects", "adobe"))).toBe(true);
     expect(await readFile(path.join(central, "Segments", "old.wav")).catch(() => null)).toBeNull();
-    expect(await adobe.getLibrary()).toEqual({ keep: true });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ keep: true });
     await adobe.setAudioStorageMode("project");
     expect(await adobe.getProjectRoot(project)).toBe(beside);
     expect(await readFile(original)).toEqual(Buffer.from([0, 1, 254, 255]));
@@ -436,10 +436,10 @@ describe("Adobe portable storage", () => {
     await new StorageService(pointer, root).initialize();
     const adobe = new AdobeStorageService(pointer, root);
     expect((await adobe.initialize()).audioStorageMode).toBe("project");
-    expect(await adobe.getLibrary()).toEqual({ preserved: true });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ preserved: true });
     await adobe.saveLibrary({ updated: true });
     expect(await readFile(path.join(root, "sounddesigner.json"), "utf8")).toBe(original);
     await adobe.initialize();
-    expect(await adobe.getLibrary()).toEqual({ updated: true });
+    expect(JSON.parse(await adobe.getLibraryText())).toEqual({ updated: true });
   });
 });

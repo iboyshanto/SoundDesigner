@@ -3,7 +3,7 @@
     | "activity" | "add" | "back" | "check" | "chevron" | "close" | "collapse" | "download"
     | "cloud" | "cloudCheck" | "drive" | "drag" | "folder" | "folderStack" | "forward" | "grid" | "heart" | "library" | "list" | "loop"
     | "lock" | "unlock" | "minus" | "more" | "next" | "pause" | "pin" | "play" | "previous" | "refresh"
-    | "reverse" | "search" | "settings" | "sliders" | "sparkles" | "stop"
+    | "attach" | "chat" | "copy" | "expand" | "send" | "reverse" | "search" | "settings" | "sliders" | "sparkles" | "stop"
     | "trash" | "volume" | "waveform" | "zoomIn" | "zoomOut";
 
   let { name, size = 16 }: { name: IconName; size?: number } = $props();
@@ -43,6 +43,11 @@
     search: '<circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" />',
     settings: '<circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" />',
     sliders: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4" />',
+    send: '<path d="M12 19V5M6 11l6-6 6 6" />',
+    attach: '<path d="M9 18V6l11-2v11" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="17.5" cy="15" r="2.5" />',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4V5a1 1 0 0 1 1-1h10v1" />',
+    expand: '<path d="M8 7 3 12l5 5M16 7l5 5-5 5M3 12h18" />',
+    chat: '<path d="M20 4H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h3v4l5-4h8a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1z" />',
     sparkles: '<path d="m12 3 1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2zM19 14l.7 2.3L22 17l-2.3.7L19 20l-.7-2.3L16 17l2.3-.7zM5 14l.7 2.3L8 17l-2.3.7L5 20l-.7-2.3L2 17l2.3-.7z" />',
     stop: '<rect x="6" y="6" width="12" height="12" rx="1" />',
     trash: '<path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" />',

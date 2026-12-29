@@ -85,7 +85,7 @@ const metadataSounds = {
   "file:c:/startup/3.wav": { waveformFingerprint: "c:/startup/3.wav:44:1", waveform: [] },
 };
 registerPlatform({ mode: "adobe", capabilities: { nativeStorage: true }, storage: {
-  getLibraryMetadata: async () => ({ ok: true, data: { version: 1, sounds: metadataSounds, folders: {}, updatedAt: 1 } }),
+  getLibraryMetadata: async () => ({ ok: true, data: JSON.stringify({ version: 1, sounds: metadataSounds, folders: {}, updatedAt: 1 }) }),
 } } as unknown as SoundDesignerPlatform);
 const { hydrateLibraryMetadata, loadPortableLibraryMetadata } = await import("../src/js/main/libraryMetadata");
 await loadPortableLibraryMetadata();

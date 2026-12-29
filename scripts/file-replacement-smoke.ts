@@ -18,14 +18,10 @@ mock.module("../src/js/lib/utils/bolt", () => ({ csi: { getSystemPath: () => roo
 const originalRename = fs.renameSync;
 const fail = () => { throw Object.assign(new Error("Disk replacement denied"), { code: "EACCES" }); };
 try {
-  const library = await import("../src/js/main/library");
-  const file = library.getSharedLibraryStoragePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const file = path.join(root, "metadata.json");
   const previous = JSON.stringify({ version: 1, paths: [root] });
   await writeFile(file, previous);
   fs.renameSync = fail;
-  library.saveLibraryPaths([{ path: path.join(root, "new") } as any]);
-  assert.equal(await readFile(file, "utf8"), previous, "Legacy library saves must not delete the previous file on failure");
   // Run the actual private JSON commit body with a failing filesystem rename.
   const source = (await readFile(new URL("../src/js/main/projectAudio.ts", import.meta.url), "utf8")).replaceAll("\r", "");
   const body = source.match(/const writeJsonAtomically = \(filePath: string, value: unknown\) => \{\n([\s\S]*?)\n\};/)?.[1];

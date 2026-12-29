@@ -123,7 +123,7 @@ describe("local library service", () => {
   test("does not turn a storage read failure into an empty library", async () => {
     let writes = 0;
     const storage = {
-      readLibrary: async () => { throw new Error("Storage unavailable"); },
+      readLibraryText: async () => { throw new Error("Storage unavailable"); },
       writeLibrary: async () => { writes++; },
     } as unknown as StorageService;
     const service = new LibraryService(storage);

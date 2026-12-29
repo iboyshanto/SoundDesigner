@@ -183,16 +183,6 @@ const nativePathKey = (nativePath: string) => {
 export const sameNativePath = (first: string, second: string) =>
   nativePathKey(first) === nativePathKey(second);
 
-const pathInside = (child: string, parent: string) =>
-  child.length > parent.length && child.startsWith(parent) && (/[\\/]$/.test(parent) || /[\\/]/.test(child[parent.length]));
-
-// True when the paths are the same, or one folder contains the other.
-export const nativePathsOverlap = (first: string, second: string) => {
-  const firstKey = nativePathKey(first);
-  const secondKey = nativePathKey(second);
-  return firstKey === secondKey || pathInside(firstKey, secondKey) || pathInside(secondKey, firstKey);
-};
-
 const hashString = (value: string) => {
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
@@ -265,7 +255,7 @@ const soundFromMetadata = (
 const soundFromPath = (filePath: string, stat: import("fs").Stats, folder: LibraryFolder, directory: LibraryTreeNode) =>
   soundFromMetadata(filePath, stat.size, stat.mtimeMs || stat.mtime.getTime(), folder, directory);
 
-export const waitForPanelPaint = () => new Promise<void>((resolve) => window.setTimeout(resolve, 18));
+const waitForPanelPaint = () => new Promise<void>((resolve) => window.setTimeout(resolve, 18));
 
 const createTreeNode = (rootId: string, name: string, nodePath: string): LibraryTreeNode => ({
   id: nodePath === rootId ? rootId : `directory-${pathId(nativePathKey(nodePath))}`,
@@ -672,13 +662,6 @@ const writeSharedLibraryPaths = (paths: string[]) => {
     try { if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath); } catch (_cleanupError) {}
     return false;
   }
-};
-
-export const saveLibraryPaths = (folders: LibraryFolder[]) => {
-  const paths = normalizePathList(folders.map((folder) => folder.path));
-  writeLocalLibraryPaths(paths);
-  writeSharedLibraryPaths(paths);
-  return paths;
 };
 
 export const loadLibraryPaths = () => {

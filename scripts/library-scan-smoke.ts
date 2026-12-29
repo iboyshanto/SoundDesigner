@@ -58,8 +58,9 @@ try {
   assert.ok(result.sounds.every(sound => sound.waveform.length === 0), "Unanalyzed sounds store no random waveform data");
   let saves = 0;
   const document = { version: 1, snapshot: { folders: [result.folder], sounds: result.sounds.map((sound, index) => ({ ...sound, waveform: Array(72).fill(0.4), ...(index === 0 ? { waveformReal: true } : {}) })), updatedAt: 1 }, soundMetadata: {}, folderMetadata: {} };
-  const service = new AdobeLibraryService({ getLibrary: async () => structuredClone(document), saveLibrary: async () => { saves++; } } as any);
-  const compacted = await service.getSnapshot();
+  const service = new AdobeLibraryService({ getLibraryText: async () => JSON.stringify(document), saveLibrary: async (value: unknown) => { saves++; return JSON.stringify(value); } } as any);
+  const compacted = (await service.getSnapshot())!;
+  assert.equal(await service.getSnapshot(1), null, "An unchanged library is not sent again");
   assert.equal(compacted.sounds[0].waveform.length, 72, "Real saved peaks are retained");
   assert.ok(compacted.sounds.slice(1).every(sound => sound.waveform.length === 0), "Legacy placeholders are compacted on load");
   blockSubfolder = true;

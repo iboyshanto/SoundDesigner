@@ -4,16 +4,9 @@ import { isCloudSound } from "./cloudLibrary";
   import { onMount, tick, untrack } from "svelte";
   import { afterPanelPaint } from "./startup";
   import {
-    chooseLibraryFolder,
     fileUrl,
     folderNameFromPath,
-    loadLibraryPaths,
     makeWaveform,
-    nextAccent,
-    saveLibraryPaths,
-    nativePathsOverlap,
-    scanFolder,
-    waitForPanelPaint,
   } from "./library";
   import {
     detectHost,
@@ -24,11 +17,12 @@ import { isCloudSound } from "./cloudLibrary";
     type AfterEffectsAudioDragState,
   } from "./hostBridge";
   import { platform } from "../platform/client";
+  import { normalizeAiSettings } from "../platform/aiSettings";
   import type { PlatformLibrarySnapshot, PlatformPortablePreferences, PlatformStorageInfo } from "../platform/types";
   import { canAnalyzeWaveform, compactWaveformFromChannels, decodeAudioWaveformChannels, decodedDuration, decodeRemoteAudioWaveformChannels, renderProcessedPreview } from "./audioWaveform";
   import { audioNormalizationKey, audioProcessingKey, DEFAULT_AUDIO_PROCESSING, hasAudioProcessing, normalizeAudioProcessing, normalizeTargetDb } from "./audioEffects";
   import { searchSoundSources, loadCloudEnabled, saveCloudEnabled, resolveCloudPreview, cloudPreviewUsable } from "./cloudLibrary";
-  import { prepareAudioForHost, prepareAudioSegmentForHost, requiresProjectAudioPreparation } from "./projectAudio";
+  import { prepareAudioForHost, prepareAudioSegmentForHost, requiresProjectAudioPreparation, type PrepareAudioOptions } from "./projectAudio";
   import { createLibraryTabs, createSearchTab, searchTabLabel, updateSearchTabFilters, updateSearchTabFolder, updateSearchTabQuery } from "./searchTabs";
   import { checkForUpdates, dismissUpdate, INSTALLED_VERSION, isUpdateDismissed, type UpdateState } from "./updater";
   import { labelColorOrder } from "./labels";
@@ -50,7 +44,7 @@ import { isCloudSound } from "./cloudLibrary";
     SoundFile,
     ToastMessage,
   } from "./types";
-  import { collectTreeIds, countTreeNodes, hostLabel } from "./ui-utils";
+  import { collectTreeIds, hostLabel } from "./ui-utils";
   import Icon from "./components/Icon.svelte";
   import IconButton from "./components/IconButton.svelte";
   import ToolbarPopover from "./components/ToolbarPopover.svelte";
@@ -60,6 +54,7 @@ import { isCloudSound } from "./cloudLibrary";
   import PreviewPane from "./components/PreviewPane.svelte";
   import SearchTabs from "./components/SearchTabs.svelte";
   import SettingsSheet from "./components/SettingsSheet.svelte";
+  import { DEFAULT_SFX_LEVELS, normalizeSfxLevels } from "./sfxAssistant";
   import SfxAssistantSheet from "./components/SfxAssistantSheet.svelte";
   import SoundRow from "./components/SoundRow.svelte";
   import Transport from "./components/Transport.svelte";
@@ -329,7 +324,7 @@ import { isCloudSound } from "./cloudLibrary";
   let preparedSegment = $state<SoundFile | null>(null);
   let segmentPreparing = $state(false);
   let isIndexing = $state(false);
-  let initialLibraryLoading = $state(platform().capabilities.nativeLibrary || Boolean(window.cep));
+  let initialLibraryLoading = $state(platform().capabilities.nativeLibrary);
   let indexProgress = $state<ScanProgress>({ files: 0, folders: 0, currentPath: "" });
   let insertBusy = $state(false);
   let sidebarOpen = $state(false);
@@ -358,6 +353,9 @@ import { isCloudSound } from "./cloudLibrary";
   let portablePreferencesReady = $state(!platform().capabilities.nativeStorage);
   let persistedPortablePreferences = "";
   let sfxAssistantOpen = $state(false);
+  let sfxChatOpen = $state(false);
+  let sfxLevels = $state({ ...DEFAULT_SFX_LEVELS });
+  let aiSettings = $state(normalizeAiSettings(null));
   let settingsFolderId = $state<string | null>(null);
   let autoPreview = $state(preferences.autoPreview);
   let conversionPolicy = $state<AudioConversionPolicy>(preferences.conversionPolicy);
@@ -462,9 +460,6 @@ import { isCloudSound } from "./cloudLibrary";
   let toastId = 0;
   let tooltipTimer: number | null = null;
   let tooltipHideTimer: number | null = null;
-  let persistedLibrarySignature = "";
-  let libraryRestoreInProgress = false;
-  let librarySyncInitialized = false;
   let afterEffectsDragSession: AfterEffectsDragSession | null = null;
   let afterEffectsDragSessionId = 0;
   let preparationDragSession: PreparationDragSession | null = null;
@@ -674,10 +669,6 @@ import { isCloudSound } from "./cloudLibrary";
     window.setTimeout(() => { toasts = toasts.filter((item) => item.id !== id); }, 3200);
   };
 
-  const persistLibraryFolders = (nextFolders: LibraryFolder[]) => {
-    persistedLibrarySignature = JSON.stringify(saveLibraryPaths(nextFolders));
-  };
-
   const commitRealWaveform = (sound: SoundFile, channels: Float32Array[]) => {
     if (!channels.length) return;
     const compact = compactWaveformFromChannels(channels);
@@ -696,7 +687,6 @@ import { isCloudSound } from "./cloudLibrary";
     const commits = [...pendingWaveformCommits.values()];
     pendingWaveformCommits.clear();
     for (const commit of commits) commit();
-    flushLibraryMetadata();
   };
 
   const scheduleWaveformAnalysis = (delay = 650) => {
@@ -836,6 +826,8 @@ import { isCloudSound } from "./cloudLibrary";
     normalization,
     normalizationTargetDb,
     freesoundLicenseFilter,
+    sfxLevels: normalizeSfxLevels(sfxLevels),
+    ai: normalizeAiSettings(aiSettings),
   });
   const startupPreferences = JSON.stringify(portablePreferences());
 
@@ -850,6 +842,8 @@ import { isCloudSound } from "./cloudLibrary";
     conversionPolicy = stored.conversionPolicy;
     normalization = stored.normalization;
     normalizationTargetDb = normalizeTargetDb(stored.normalizationTargetDb);
+    sfxLevels = normalizeSfxLevels(stored.sfxLevels);
+    aiSettings = normalizeAiSettings(stored.ai);
     freesoundLicenseFilter = stored.freesoundLicenseFilter;
   };
 
@@ -1482,7 +1476,7 @@ import { isCloudSound } from "./cloudLibrary";
         if (stored.ok && stored.data) {
           const before = JSON.parse(preferencesBeforeLoad) as PlatformPortablePreferences;
           const edits = Object.fromEntries(Object.entries(portablePreferences())
-            .filter(([key, value]) => value !== before[key as keyof PlatformPortablePreferences]));
+            .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key as keyof PlatformPortablePreferences])));
           applyPortablePreferences(stored.data);
           persistedPortablePreferences = JSON.stringify(portablePreferences());
           applyPortablePreferences({ ...stored.data, ...edits });
@@ -1710,7 +1704,7 @@ import { isCloudSound } from "./cloudLibrary";
         sidebarOpen = false;
         compactPreviewOpen = false;
       } else if (event.code === "Space" && !editing) {
-        if (target?.closest("button, [role='slider']")) return;
+        if (target?.closest("button, summary, [role='slider']")) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (event.repeat) return;
@@ -1745,13 +1739,13 @@ import { isCloudSound } from "./cloudLibrary";
       const refresh = () => {
         if (refreshing) return;
         refreshing = true;
-        platform().library.getSnapshot().then((result) => {
+        platform().library.getSnapshot(appliedLibraryAt).then((result) => {
           if (cancelled) return;
           if (!result.ok) {
             notify("error", result.error.message);
             return;
           }
-          applyNativeLibrarySnapshot(result.data);
+          if (result.data) applyNativeLibrarySnapshot(result.data);
         }).catch((error) => {
           if (!cancelled) notify("error", error instanceof Error ? error.message : "The library could not be refreshed.");
         }).finally(() => { refreshing = false; initialLibraryLoading = false; });
@@ -1770,84 +1764,6 @@ import { isCloudSound } from "./cloudLibrary";
         document.removeEventListener("visibilitychange", refreshWhenVisible);
       };
     }
-    if (!window.cep) return;
-    let cancelled = false;
-    const restore = async () => {
-      if (libraryRestoreInProgress) return;
-      const storedPaths = loadLibraryPaths();
-      const signature = JSON.stringify(storedPaths);
-      if (signature === persistedLibrarySignature) return;
-      const isCrossHostRefresh = librarySyncInitialized;
-      persistedLibrarySignature = signature;
-      librarySyncInitialized = true;
-      libraryRestoreInProgress = true;
-
-      if (!storedPaths.length) {
-        if (isCrossHostRefresh && !cancelled) {
-          folders = [];
-          sounds = [];
-          selectedId = "";
-          tabs = createLibraryTabs();
-          activeTabId = "search-library";
-          notify("info", "Shared library cleared. Add a folder when you are ready.");
-        }
-        libraryRestoreInProgress = false;
-        return;
-      }
-
-      isIndexing = true;
-      indexProgress = { files: 0, folders: 0, currentPath: "" };
-      const nextFolders: LibraryFolder[] = [];
-      const nextSounds: SoundFile[] = [];
-      let completedFiles = 0;
-      let completedFolders = 0;
-      let restoreSkippedPaths = 0;
-      let failedStoredPaths = 0;
-      let firstRestoreError = "";
-      for (let index = 0; index < storedPaths.length; index += 1) {
-        try {
-          const result = await scanFolder(storedPaths[index], nextAccent(index), (nextProgress) => {
-            indexProgress = { files: completedFiles + nextProgress.files, folders: completedFolders + nextProgress.folders, currentPath: nextProgress.currentPath };
-          });
-          nextFolders.push(result.folder);
-          nextSounds.push(...result.sounds);
-          completedFiles += result.sounds.length;
-          completedFolders += countTreeNodes(result.folder.tree);
-          restoreSkippedPaths += result.diagnostics.unreadableDirectories + result.diagnostics.unreadableEntries;
-        } catch (error) {
-          // Unavailable folders are skipped without corrupting the shared path list.
-          failedStoredPaths += 1;
-          if (!firstRestoreError) firstRestoreError = error instanceof Error ? error.message : "A saved library could not be opened.";
-        }
-      }
-      if (!cancelled && nextFolders.length) {
-        const hydrated = hydrateLibraryMetadata(nextFolders, nextSounds);
-        folders = hydrated.folders;
-        sounds = hydrated.sounds;
-        selectedId = "";
-        tabs = createLibraryTabs();
-        activeTabId = "search-library";
-        if (failedStoredPaths || restoreSkippedPaths) {
-          notify(
-            "warning",
-            `Library loaded - ${nextSounds.length} sounds - ${failedStoredPaths} libraries unavailable - ${restoreSkippedPaths} paths skipped`,
-          );
-        } else if (isCrossHostRefresh) notify("success", `Library synced · ${nextSounds.length} sounds`);
-      } else if (!cancelled) {
-        notify("warning", firstRestoreError || "Saved library paths are currently unavailable on this computer.");
-      }
-      if (!cancelled) isIndexing = false;
-      libraryRestoreInProgress = false;
-    };
-    const syncWhenVisible = () => { if (!document.hidden) restore(); };
-    window.addEventListener("focus", syncWhenVisible);
-    document.addEventListener("visibilitychange", syncWhenVisible);
-    void restore().finally(() => { if (!cancelled) initialLibraryLoading = false; });
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", syncWhenVisible);
-      document.removeEventListener("visibilitychange", syncWhenVisible);
-    };
   }));
 
   const seek = (nextProgress: number) => {
@@ -2044,7 +1960,9 @@ import { isCloudSound } from "./cloudLibrary";
     }
   };
 
+  let appliedLibraryAt: number | undefined;
   const applyNativeLibrarySnapshot = (snapshot: PlatformLibrarySnapshot) => {
+    appliedLibraryAt = snapshot.updatedAt;
     const previewSound = selected;
     const hydrated = hydrateLibraryMetadata(snapshot.folders, snapshot.sounds);
     const previewIndex = previewSound ? hydrated.sounds.findIndex(sound => sound.id === previewSound.id) : -1;
@@ -2246,16 +2164,22 @@ import { isCloudSound } from "./cloudLibrary";
     return () => window.clearTimeout(timer);
   });
 
-  const prepareAssistantSound = async (sound: SoundFile, gainDb?: number) => {
-    if (host !== "resolve") return prepareSound(sound, true);
+  const prepareAssistantSound = async (sound: SoundFile, gainDb?: number, part?: AudioSegmentSelection | null) => {
+    if (host !== "resolve" && !part) {
+      // The assistant sets the level itself, so a local file is copied only when Adobe cannot open it.
+      return requiresProjectAudioPreparation(sound, conversionPolicy === "always" ? "unsupported" : conversionPolicy, "preserve") ? prepareSound(sound, true) : sound;
+    }
     const project = await getHostProjectContext();
     if (!project.ok) throw new Error(project.message);
-    const prepared = await prepareAudioForHost(sound, {
-      host, project, conversionPolicy: "always", normalization, normalizationTargetDb,
+    const options: PrepareAudioOptions = {
+      host, project, conversionPolicy: host === "resolve" ? "always" : conversionPolicy, normalization, normalizationTargetDb,
       processing: normalizeAudioProcessing({ ...DEFAULT_AUDIO_PROCESSING, gainDb: gainDb ?? 0 }),
-    });
-    return prepared.sound;
+    };
+    return (await (part ? prepareAudioSegmentForHost(sound, part, options) : prepareAudioForHost(sound, options))).sound;
   };
+
+  const searchAssistantSounds = async (query: string) =>
+    (await searchSoundSources(query, freesoundApiKey, freesoundLicenseFilter, 1, cloudLibraryEnabled, freesoundLibraryEnabled && freesoundSourceEnabled)).sounds;
 
   const loadMoreFreesound = async () => {
     const query = activeTab?.query.trim() || "";
@@ -2300,122 +2224,21 @@ import { isCloudSound } from "./cloudLibrary";
       }
       return;
     }
-    notify("info", "Choose a folder. Windows hides files while selecting folders.");
-    await waitForPanelPaint();
-    let chosen: string | null = null;
-    try {
-      chosen = chooseLibraryFolder();
-    } catch (error) {
-      notify("error", error instanceof Error ? error.message : "The folder picker could not open.");
-      return;
-    }
-    if (!chosen) {
-      notify(window.cep ? "info" : "warning", window.cep ? "No folder was selected." : "Folder picking is available inside the installed CEP panel.");
-      return;
-    }
-    if (folders.some((folder) => nativePathsOverlap(folder.path, chosen))) {
-      notify("warning", "That folder is already indexed, or is inside or contains an indexed folder.");
-      return;
-    }
-    isIndexing = true;
-    indexProgress = { files: 0, folders: 1, currentPath: chosen };
-    notify("info", `Indexing ${folderNameFromPath(chosen)}…`);
-    await waitForPanelPaint();
-    try {
-      const result = await scanFolder(chosen, nextAccent(folders.length), (next) => { indexProgress = next; });
-      const nextFolders = [...folders, result.folder];
-      const nextSounds = [...sounds, ...result.sounds];
-      const hydrated = hydrateLibraryMetadata(nextFolders, nextSounds);
-      folders = hydrated.folders;
-      sounds = hydrated.sounds;
-      persistLibraryFolders(hydrated.folders);
-      selectedId = "";
-      if (nextFolders.length === 1) {
-        tabs = createLibraryTabs();
-        activeTabId = "search-library";
-      }
-      setActiveTabFolder(result.folder.id);
-      indexProgress = { files: result.sounds.length, folders: countTreeNodes(result.folder.tree), currentPath: result.folder.path };
-      const skippedPaths = result.diagnostics.unreadableDirectories + result.diagnostics.unreadableEntries;
-      const seenExtensions = result.diagnostics.extensionsSeen.length
-        ? ` - extensions: ${result.diagnostics.extensionsSeen.join(", ")}`
-        : "";
-      const scanMessage = !result.sounds.length
-        ? `${result.folder.name}: 0 supported sounds - scanned ${result.diagnostics.filesSeen} files via ${result.diagnostics.scanner.toUpperCase()}${seenExtensions}`
-        : skippedPaths
-          ? `${result.folder.name} indexed - ${result.sounds.length} sounds - ${skippedPaths} unreadable paths skipped`
-          : `${result.folder.name} indexed - ${result.sounds.length} sounds - ${countTreeNodes(result.folder.tree)} folders`;
-      notify(result.sounds.length && !skippedPaths ? "success" : "warning", scanMessage);
-    } catch (error) {
-      notify("error", error instanceof Error ? error.message : "The folder could not be indexed.");
-    } finally {
-      isIndexing = false;
-    }
+    notify("warning", "Folder picking is available inside the installed CEP panel.");
   };
 
   const rescanAll = async () => {
     if (!folders.length) { notify("info", "Add a sound folder to start indexing."); return; }
-    if (platform().capabilities.nativeLibrary) {
-      isIndexing = true;
-      try {
-        const result = await platform().library.rescan();
-        if (!result.ok) throw new Error(result.error.message);
-        applyNativeLibrarySnapshot(result.data);
-        notify("success", `Library refreshed - ${result.data.sounds.length} sounds.`);
-      } catch (error) {
-        notify("error", error instanceof Error ? error.message : "The sound libraries could not be refreshed.");
-      } finally {
-        isIndexing = false;
-      }
-      return;
-    }
     isIndexing = true;
-    indexProgress = { files: 0, folders: 0, currentPath: "" };
-    notify("info", "Refreshing sound libraries…");
-    await waitForPanelPaint();
-    const nextFolders: LibraryFolder[] = [];
-    const nextSounds: SoundFile[] = [];
-    let completedFiles = 0;
-    let completedFolders = 0;
-    let skippedPaths = 0;
-    let failedLibraries = 0;
     try {
-      for (const folder of folders) {
-        try {
-          const result = await scanFolder(folder.path, folder.accent, (next) => {
-            indexProgress = { files: completedFiles + next.files, folders: completedFolders + next.folders, currentPath: next.currentPath };
-          });
-          nextFolders.push(result.folder);
-          nextSounds.push(...result.sounds);
-          completedFiles += result.sounds.length;
-          completedFolders += countTreeNodes(result.folder.tree);
-          skippedPaths += result.diagnostics.unreadableDirectories + result.diagnostics.unreadableEntries;
-        } catch (error) {
-          // Keep the last valid index and persisted folder path on transient Windows or drive errors.
-          const existingSounds = sounds.filter((sound) => sound.folderId === folder.id);
-          nextFolders.push(folder);
-          nextSounds.push(...existingSounds);
-          completedFiles += existingSounds.length;
-          completedFolders += countTreeNodes(folder.tree);
-          failedLibraries += 1;
-          notify("error", error instanceof Error ? error.message : `${folder.name} could not be refreshed.`);
-        }
-      }
-      const hydrated = hydrateLibraryMetadata(nextFolders, nextSounds);
-      folders = hydrated.folders;
-      sounds = hydrated.sounds;
-      selectedId = "";
-      persistLibraryFolders(hydrated.folders);
-      const refreshHasWarnings = failedLibraries > 0 || skippedPaths > 0;
-      const refreshDetail = refreshHasWarnings
-        ? ` - ${failedLibraries} libraries unavailable - ${skippedPaths} paths skipped`
-        : "";
-      notify(refreshHasWarnings ? "warning" : "success", `Library refreshed - ${nextSounds.length} sounds - ${completedFolders} folders${refreshDetail}`);
+      const result = await platform().library.rescan();
+      if (!result.ok) throw new Error(result.error.message);
+      applyNativeLibrarySnapshot(result.data);
+      notify("success", `Library refreshed - ${result.data.sounds.length} sounds.`);
     } catch (error) {
       notify("error", error instanceof Error ? error.message : "The sound libraries could not be refreshed.");
     } finally {
       isIndexing = false;
-      indexProgress = { files: completedFiles, folders: completedFolders, currentPath: "" };
     }
   };
 
@@ -2479,35 +2302,10 @@ import { isCloudSound } from "./cloudLibrary";
 
   const deleteSettingsFolder = async () => {
     if (!settingsFolder) return;
-    if (platform().capabilities.nativeLibrary) {
-      const deletedName = settingsFolder.name;
-      const result = await platform().library.removeFolder(settingsFolder.id);
-      if (!result.ok) { notify("error", result.error.message); return; }
-      applyNativeLibrarySnapshot(result.data);
-      settingsOpen = false;
-      notify("info", `${deletedName} removed from SoundDesigner. Files were kept.`);
-      return;
-    }
     const deletedName = settingsFolder.name;
-    const deletedTree = settingsFolder.tree;
-    const deletedFolderId = settingsFolder.id;
-    const deletedFolderScopes = new Set<string>();
-    collectTreeIds(deletedTree, deletedFolderScopes);
-    deletedFolderScopes.add(deletedFolderId);
-    const nextFolders = folders.filter((folder) => folder.id !== settingsFolder?.id);
-    const nextSounds = sounds.filter((sound) => sound.folderId !== settingsFolder?.id);
-    folders = nextFolders;
-    sounds = nextSounds;
-    persistLibraryFolders(nextFolders);
-    selectedId = nextSounds[0]?.id || "";
-    if (!nextFolders.length) {
-      tabs = createLibraryTabs();
-      activeTabId = "search-library";
-    } else tabs = tabs.map((tab) => {
-      if (!deletedFolderScopes.has(tab.folderId)) return tab;
-      const resetTab = { ...tab, folderId: "all" };
-      return { ...resetTab, label: searchTabLabel(resetTab, folderNameForId) };
-    });
+    const result = await platform().library.removeFolder(settingsFolder.id);
+    if (!result.ok) { notify("error", result.error.message); return; }
+    applyNativeLibrarySnapshot(result.data);
     settingsOpen = false;
     notify("info", `${deletedName} removed from SoundDesigner. Files were kept.`);
   };
@@ -2750,7 +2548,7 @@ import { isCloudSound } from "./cloudLibrary";
     <IconButton icon="library" label="Toggle library drawer" onclick={toggleLibraryDrawer} class="sidebar-toggle" active={sidebarOpen || sidebarPinned} pressed={sidebarOpen || sidebarPinned} />
     <IconButton icon="pin" label={sidebarPinned ? "Unpin library sidebar" : "Keep library sidebar visible"} onclick={toggleSidebarPin} active={sidebarPinned} pressed={sidebarPinned} />
     <div class="topbar-spacer"></div>
-    <span class="host-pill tooltip" data-tooltip={`Connected to ${hostLabel(host)}`}><i></i>{hostLabel(host)}</span>
+    {#if platform().capabilities.nativeSfxAssistant}<button aria-expanded={sfxChatOpen} class="ai-chat-button tooltip" class:is-active={sfxChatOpen} data-tooltip={`Chat with the AI about your sounds in ${hostLabel(host)}`} onclick={() => sfxChatOpen = !sfxChatOpen} type="button"><Icon name="chat" size={13} />AI Chat</button>{/if}
     {#if platform().runtime.setAlwaysOnTop}<IconButton icon="pin" label={alwaysOnTop ? "Unpin window" : "Keep window on top"} active={alwaysOnTop} pressed={alwaysOnTop} onclick={toggleAlwaysOnTop} />{/if}
     {#if platform().capabilities.nativeSfxAssistant}<IconButton icon="sparkles" label="Open SFX Assistant" onclick={() => sfxAssistantOpen = true} active={sfxAssistantOpen} pressed={sfxAssistantOpen} />{/if}
     <IconButton icon="activity" label="Open library status" active={!isIndexing} onclick={() => sidebarOpen = true} />
@@ -3054,7 +2852,7 @@ import { isCloudSound } from "./cloudLibrary";
     />
   {/if}
 
-  <div class="toast-stack" aria-live="polite">
+  <div class="toast-stack" class:is-above-sheet={sfxAssistantOpen || sfxChatOpen} aria-live="polite">
     {#each toasts as toast (toast.id)}
       <div class={`toast toast--${toast.type}`}><span>{toast.type === "success" ? "✓" : toast.type === "error" ? "!" : toast.type === "warning" ? "△" : "i"}</span>{toast.message}</div>
     {/each}
@@ -3094,14 +2892,23 @@ import { isCloudSound } from "./cloudLibrary";
     projectStorageAvailable={platform().mode === "adobe"}
     onAudioStorageMode={changeAudioStorageMode}
     onClose={() => settingsOpen = false}
+    ai={aiSettings} aiAvailable={platform().capabilities.nativeSfxAssistant}
+    onAi={(value) => aiSettings = value}
     onDelete={deleteSettingsFolder}
   />
   <SfxAssistantSheet
-    open={sfxAssistantOpen} {sounds} {folders} cloudEnabled={cloudLibraryEnabled}
+    open={sfxAssistantOpen} chatOpen={sfxChatOpen}
+    onOpenChat={() => { sfxAssistantOpen = false; sfxChatOpen = true; }} onCloseChat={() => sfxChatOpen = false} onOpenPlan={() => sfxAssistantOpen = true}
+    {sounds} {folders} bind:levels={sfxLevels} ai={aiSettings}
+    cloudEnabled={cloudLibraryEnabled || (freesoundLibraryEnabled && freesoundSourceEnabled && Boolean(freesoundApiKey.trim()))}
+    picked={selected} libraryPlaying={playing} onAi={(value) => aiSettings = value}
+    onSearchCloud={searchAssistantSounds}
     onClose={() => sfxAssistantOpen = false}
     onStopPreview={stopPlayback}
     onPrepareRemote={prepareAssistantSound}
+    onMeasured={commitRealWaveform}
     onNotice={notify}
+    onOpenSettings={() => { sfxAssistantOpen = false; settingsFolderId = null; settingsOpen = true; }}
   />
   <FavoriteSheet sound={favoriteEditing} {collections} onSave={saveFavorite} onCreate={createCollection} onClose={() => favoriteEditing = null} />
 </div>

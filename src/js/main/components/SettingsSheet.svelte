@@ -10,10 +10,12 @@
   import { INSTALLED_VERSION, type UpdateState } from "../updater";
   import Icon from "./Icon.svelte";
   import IconButton from "./IconButton.svelte";
+  import AiSettingsGroup from "./AiSettings.svelte";
+  import { normalizeAiSettings, type AiSettings } from "../../platform/aiSettings";
 
   let {
     open, folder, autoPreview, loop, insertionTarget, conversionPolicy, normalization, normalizationTargetDb, freesoundLibraryEnabled, freesoundApiKey, freesoundLicenseFilter, storagePath, storageAvailable, storageBusy,
-    audioStorageMode, projectStorageAvailable, onAudioStorageMode,
+    audioStorageMode, projectStorageAvailable, onAudioStorageMode, ai, aiAvailable, onAi,
     update, onAutoPreview, onLoop, onInsertionTarget, onConversionPolicy, onNormalization, onNormalizationTargetDb, onFreesoundApiKey,
     onFreesoundLibraryEnabled, onFreesoundLicenseFilter, onOpenFreesoundSetup, onOpenFreesoundTerms, onBrowseFreesound, onCheckUpdate, onOpenUpdate, onChangeStorage, onClose, onDelete,
   }: {
@@ -34,6 +36,9 @@
     audioStorageMode: "project" | "central";
     projectStorageAvailable: boolean;
     onAudioStorageMode: (mode: "project" | "central") => Promise<void>;
+    ai: AiSettings;
+    aiAvailable: boolean;
+    onAi: (value: AiSettings) => void;
     update: UpdateState;
     onAutoPreview: (value: boolean) => void;
     onLoop: (value: boolean) => void;
@@ -63,6 +68,7 @@
   let draftFreesoundLibraryEnabled = $state(false);
   let draftFreesoundApiKey = $state("");
   let draftFreesoundLicenseFilter = $state<FreesoundLicenseFilter>("commercial");
+  let draftAi = $state(normalizeAiSettings(null));
   let dialogElement = $state<HTMLElement | null>(null);
   let draftAudioStorageMode = $state<"project" | "central">("project");
 
@@ -87,6 +93,7 @@
       draftFreesoundLibraryEnabled = freesoundLibraryEnabled;
       draftFreesoundApiKey = freesoundApiKey;
       draftFreesoundLicenseFilter = freesoundLicenseFilter;
+      draftAi = normalizeAiSettings(ai);
     }
   });
 
@@ -292,6 +299,7 @@
             <p class="settings-disabled-note">Freesound is hidden from the Library panel and no cloud requests are made. A previously saved API key is retained for the next time you enable it.</p>
           {/if}
         </div>
+        {#if aiAvailable}<AiSettingsGroup bind:value={draftAi} />{/if}
         <div class="settings-group">
           <span class="field-label">Updates</span>
           <div class="update-settings-row">
@@ -317,6 +325,7 @@
           onFreesoundLibraryEnabled(draftFreesoundLibraryEnabled);
           onFreesoundApiKey(draftFreesoundApiKey.trim());
           onFreesoundLicenseFilter(draftFreesoundLicenseFilter);
+          onAi(normalizeAiSettings(draftAi));
           onClose();
         }} type="button">Save changes</button></div>
       </footer>

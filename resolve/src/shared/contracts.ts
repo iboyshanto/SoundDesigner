@@ -1,4 +1,6 @@
-import type { ImportAudioRequest, InsertAudioRequest, LibraryLabelColor, PortableLibraryMetadata, PortablePreferences, ResolveSfxDensity, ResolveSfxPlacementRequest, ResolveSfxScope } from "./types";
+import { normalizeAiSettings } from "../../../src/js/platform/aiSettings";
+import type { ImportAudioRequest, InsertAudioRequest, LibraryLabelColor, PortableLibraryMetadata, PortablePreferences, ResolveSfxDensity, ResolveSfxChangeRequest, ResolveSfxMarkersRequest, ResolveSfxPlacementRequest, ResolveSfxRemovalRequest, ResolveSfxScope, SfxPassChange } from "./types";
+import { SFX_KINDS, parseSfxPass } from "../../../src/shared/sfx";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -93,6 +95,57 @@ export const parseResolveSfxPlacementRequest = (value: unknown): ResolveSfxPlace
   };
 };
 
+export const parseResolveSfxMarkersRequest = (value: unknown): ResolveSfxMarkersRequest => {
+  if (!isRecord(value) || value.markers !== undefined && (!Array.isArray(value.markers) || value.markers.length > 60)) {
+    throw new ContractError("INVALID_ARGUMENT", "The SFX marker request is invalid.");
+  }
+  return {
+    timelineId: requiredString(value.timelineId, "timelineId", 512),
+    markers: value.markers?.map((entry: unknown) => {
+      if (!isRecord(entry) || !Number.isSafeInteger(entry.key) || Number(entry.key) < 1 || typeof entry.time !== "number" || !(entry.time >= 0)) {
+        throw new ContractError("INVALID_ARGUMENT", "An SFX marker is invalid.");
+      }
+      return { key: Number(entry.key), time: entry.time, name: requiredString(entry.name, "name", 1024), comment: requiredString(entry.comment, "comment", 4096) };
+    }),
+  };
+};
+
+export const parseResolveSfxRemovalRequest = (value: unknown): ResolveSfxRemovalRequest => {
+  const pass = isRecord(value) ? parseSfxPass({ id: "undo", createdAt: "now", compositionId: value.timelineId, compositionName: "", items: value.items }) : null;
+  if (!pass) throw new ContractError("INVALID_ARGUMENT", "The SFX undo request is invalid.");
+  return { timelineId: pass.compositionId, items: pass.items };
+};
+
+export const parseResolveSfxChangeRequest = (value: unknown): ResolveSfxChangeRequest => {
+  const { timelineId, items } = parseResolveSfxRemovalRequest(value);
+  const sources = (value as { items: { start?: unknown; remove?: unknown }[] }).items;
+  return {
+    timelineId,
+    items: items.map((item, index) => {
+      const { start, remove } = sources[index];
+      if (!Number.isSafeInteger(start)) throw new ContractError("INVALID_ARGUMENT", "The SFX change frame is invalid.");
+      return { ...item, start: Number(start), remove: remove === true };
+    }),
+  };
+};
+
+export const parseSfxPassChange = (value: unknown): SfxPassChange => {
+  if (!isRecord(value)) throw new ContractError("INVALID_ARGUMENT", "The SFX pass change is invalid.");
+  const add = value.add === undefined ? undefined : parseSfxPass(value.add);
+  if (add === null) throw new ContractError("INVALID_ARGUMENT", "The SFX pass is invalid.");
+  return { add, remove: value.remove === undefined ? undefined : requiredString(value.remove, "remove", 128) };
+};
+
+const sfxLevels = (value: unknown): { sfxLevels?: Record<string, number> } => {
+  if (!isRecord(value)) return {};
+  const levels: Record<string, number> = {};
+  for (const kind of SFX_KINDS) {
+    const level = value[kind];
+    if (typeof level === "number" && level >= -48 && level <= 0) levels[kind] = level;
+  }
+  return { sfxLevels: levels };
+};
+
 export const parseExternalUrl = (value: unknown): string => {
   let url: URL;
   try {
@@ -105,7 +158,8 @@ export const parseExternalUrl = (value: unknown): string => {
   const trustedFreesound = host === "freesound.org" || host === "www.freesound.org";
   const trustedRelease = host === "github.com"
     && ["/iboyshanto/sounddesigner/releases", "/its-niloy/sounddesigner-resolve/releases"].some(base => path === base || path.startsWith(`${base}/`));
-  if (url.protocol !== "https:" || url.username || url.password || !trustedFreesound && !trustedRelease) {
+  const listeningAddOn = host === "github.com" && path === "/leonxlnx/earshot";
+  if (url.protocol !== "https:" || url.username || url.password || !trustedFreesound && !trustedRelease && !listeningAddOn) {
     throw new ContractError("INVALID_URL", "SoundDesigner cannot open an untrusted external URL.");
   }
   return url.toString();
@@ -139,6 +193,8 @@ export const parsePortablePreferences = (value: unknown): PortablePreferences =>
     normalizationTargetDb: typeof value.normalizationTargetDb === "number" && Number.isFinite(value.normalizationTargetDb)
       ? Math.max(-24, Math.min(0, value.normalizationTargetDb)) : -3,
     freesoundLicenseFilter,
+    ...sfxLevels(value.sfxLevels),
+    ...(isRecord(value.ai) ? { ai: normalizeAiSettings(value.ai) } : {}),
   };
 };
 

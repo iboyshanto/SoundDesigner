@@ -12,7 +12,7 @@ let nativeMetadata: any = { version: 1, sounds: {}, folders: {}, collections: []
 let holdRead: ((value: any) => Promise<any>) | undefined;
 const writes: Array<{ value: any; source: any; finish: (result: any) => void }> = [];
 registerPlatform({ mode: "resolve", capabilities: { nativeStorage: true }, storage: {
-  getLibraryMetadata: async () => { reads++; const result = { ok: true, data: structuredClone(nativeMetadata) }; return holdRead ? holdRead(result) : result; },
+  getLibraryMetadata: async () => { reads++; const result = { ok: true, data: nativeMetadata && JSON.stringify(nativeMetadata) }; return holdRead ? holdRead(result) : result; },
   saveLibraryMetadata: (value: unknown) => new Promise(resolve => writes.push({ value: structuredClone(value), source: value,
     finish: result => { if (result.ok) nativeMetadata = structuredClone(value); resolve(result); },
   })),

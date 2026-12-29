@@ -33,7 +33,7 @@ User-scoped development CEP installs can shadow system installs; remove or reloc
 - Resolve 18 runs plugins in Electron 8/9 (Node 12, Chromium 80-83). The Resolve build targets that runtime and `legacyRuntime.ts` supplies the missing APIs. The plugin runs in stock Electron 8.5.5 and 9.4.4 with a stubbed Resolve API; Resolve 18.6 itself is untested. Expect tighter icon spacing there, because Chromium 80-83 has no flexbox `gap`.
 - Resolve uses native project IDs; current non-WAV handoff prepares WAV even when shared Adobe conversion settings differ. Selected Fairlight-track placement and Edit fallback need real-host evidence.
 - Native drag can display a path-labelled target preview; no custom target label or Soundly-equivalent latency claim is made. Pending conversion can fall back to insertion; measure actual behavior per host.
-- SFX Assistant maps After Effects layers and Resolve edit/marker analysis differently. Placement frame, gain, mono/stereo and partial-batch behavior need current native evidence.
+- SFX Assistant reads After Effects keyframes, Premiere cuts/graphics/sequence markers and Resolve edits/markers. Placement frame, level, plan markers, undo per pass, mono/stereo and partial-batch behavior need current native evidence in each host. Undo after reopening an After Effects project needs version 22 or later (layer IDs).
 - Preview/processing codec support follows each embedded runtime's decoders. OGG/Opus/long-file playback must be tested to the actual end; indexing an extension does not establish decoding support.
 - Portable manifests use exclusive cross-host locks and verified copy/migration. Windows filesystem/mock tests pass; actual two-host concurrency, removable/read-only/case-sensitive volume handling and interrupted native operations remain BLOCKED.
 - Credentials share one machine-local plaintext user file. Moving the portable root to another machine does not transfer the key. Shared clearing persists and does not migrate a stale key back in.
@@ -42,7 +42,7 @@ User-scoped development CEP installs can shadow system installs; remove or reloc
 
 The final pre-release audit removed the unused Babel 6 preset and refreshed compatible dependencies without migrating Svelte 5 or Vite 6 to another major version. The lockfile records the exact tested versions; release and CI builds must use `bun install --frozen-lockfile`.
 
-`bun audit` still reports one high-severity, build-time advisory: [GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) in `braces@3.0.3`, reached through `fast-glob` in the CEP build toolchain. The advisory lists no patched version. The candidate payloads do not ship this build dependency, and the finding is not evidence of an installed audio-feature exploit. Do not build untrusted source or accept user-controlled build glob patterns. The advisory remains open for release risk review; it has not been suppressed or claimed fixed.
+`bun audit` (2026-12-29) reports three moderate, build-time advisories: one in `glob` and two in `minimatch`, reached through `archiver-utils` and `jsxbin` in the CEP build toolchain, whose version ranges exclude the patched releases. The candidate payloads do not ship these packages. The critical and high advisories in `vite` and `cross-spawn` were fixed by updating to 6.4.6 and 7.1.1. Do not build untrusted source or accept user-controlled build glob patterns.
 
 ## macOS verification
 

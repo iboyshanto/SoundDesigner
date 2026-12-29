@@ -1,10 +1,12 @@
 import path from "node:path";
 import { nativePathKey } from "../../../../src/js/platform/nativePaths";
 import { open, stat } from "node:fs/promises";
-import { SOUND_DESIGNER_BIN, type ImportAudioRequest, type ImportedAudio, type InsertAudioRequest, type InsertedAudio, type ResolveBin, type ResolveContext, type ResolveSfxAnalysis, type ResolveSfxDensity, type ResolveSfxKind, type ResolveSfxPlacementRequest, type ResolveSfxPlacementResult, type ResolveSfxScope } from "../../shared/types";
+import { SOUND_DESIGNER_BIN, type ImportAudioRequest, type ImportedAudio, type InsertAudioRequest, type InsertedAudio, type ResolveBin, type ResolveContext, type ResolveSfxAnalysis, type ResolveSfxChangeRequest, type ResolveSfxChangeResult, type ResolveSfxDensity, type ResolveSfxMarkersRequest, type ResolveSfxPlacementRequest, type ResolveSfxPlacementResult, type ResolveSfxRemovalRequest, type ResolveSfxScope } from "../../shared/types";
+import { SFX_MAX_MOMENTS, sfxKindFromName, sfxMarkerKey, sfxMarkerName, sfxStrongest, type SfxKind, type SfxNewItem, type SfxPlacedItem } from "../../../../src/shared/sfx";
 import { parseFrameRate, timecodeToFrames } from "../../shared/timecode";
 
 type NativeProxy = any;
+type SfxTrack = { index: number; mode: string; ranges: [number, number][] };
 
 export interface WorkflowIntegrationModule {
   InitializePromise?(pluginId: string): Promise<boolean>;
@@ -26,6 +28,9 @@ export interface ResolveHostAdapter {
   insertAtPlayhead(request: InsertAudioRequest): Promise<InsertedAudio>;
   analyzeSfx(scope: ResolveSfxScope, density: ResolveSfxDensity): Promise<ResolveSfxAnalysis>;
   placeSfx(request: ResolveSfxPlacementRequest): Promise<ResolveSfxPlacementResult>;
+  sfxMarkers(request: ResolveSfxMarkersRequest): Promise<{ keys: number[] }>;
+  removeSfx(request: ResolveSfxRemovalRequest): Promise<{ removed: number }>;
+  changeSfx(request: ResolveSfxChangeRequest): Promise<ResolveSfxChangeResult>;
 }
 
 export class ResolveHostError extends Error {
@@ -91,12 +96,10 @@ const wavDurationSamples = async (filePath: string): Promise<number> => {
   }
 };
 
-const sfxKind = (value: string, duration: number): ResolveSfxKind => {
-  if (/\b(click|tap|tick|button|ui|pop|cut|hit|snap)\b/i.test(value)) return "click";
-  if (/\b(slide|swipe|drag|move|push|pull)\b/i.test(value)) return "slide";
-  if (/\b(whoosh|woosh|swoosh|sweep|riser|transition|wind|air)\b/i.test(value)) return "whoosh";
-  return duration <= 0.35 ? "click" : duration <= 1.2 ? "slide" : "whoosh";
-};
+const sfxKind = (value: string, duration: number): SfxKind =>
+  sfxKindFromName(value) || (duration <= 0.35 ? "click" : duration <= 1.2 ? "slide" : "whoosh");
+
+const markerName = (marker: unknown): string => String((marker as { name?: unknown } | null)?.name || "");
 
 export class NativeResolveHost implements ResolveHostAdapter {
   private initialized = false;
@@ -289,17 +292,17 @@ export class NativeResolveHost implements ResolveHostAdapter {
     project: NativeProxy,
     request: ImportAudioRequest,
     forDrag = false,
-    batch?: { index?: Map<string, NativeProxy> },
+    batch?: { folder: NativeProxy; bin: Map<string, NativeProxy>; index?: Map<string, NativeProxy> },
   ): Promise<{ result: ImportedAudio; item: NativeProxy }> {
     const filePath = await this.validateWavPath(request.path);
     const mediaPool = await project.GetMediaPool();
     const currentFolder = forDrag ? null : await mediaPool.GetCurrentFolder();
-    const { folder } = await this.ensureBin(project);
+    const folder = batch?.folder ?? (await this.ensureBin(project)).folder;
     try {
       if (forDrag && !(await mediaPool.SetCurrentFolder(folder))) {
         throw new ResolveHostError("BIN_SELECT_FAILED", "Resolve could not select the SoundDesigner Media Pool bin.");
       }
-      const existing = await this.findClip(folder, filePath);
+      const existing = batch ? batch.bin.get(normalizeNativePath(filePath)) : await this.findClip(folder, filePath);
       if (existing) {
         await this.nameClip(existing, request.displayName);
         return { result: { mediaPoolItemId: String(await existing.GetUniqueId()), existing: true }, item: existing };
@@ -394,23 +397,43 @@ export class NativeResolveHost implements ResolveHostAdapter {
     return Number(await timeline.GetTrackCount("audio"));
   }
 
+  /** Effects go on empty tracks or tracks that only hold SoundDesigner audio, never between dialogue or music. */
+  private async sfxTracks(timeline: NativeProxy, bin: NativeProxy[]): Promise<SfxTrack[]> {
+    const ours = new Set<string>();
+    for (const clip of bin) ours.add(String((await clip.GetUniqueId()) || ""));
+    ours.delete("");
+    const tracks: SfxTrack[] = [];
+    const count = Number(await timeline.GetTrackCount("audio")) || 0;
+    for (let index = 1; index <= count; index += 1) {
+      if (!(await timeline.GetIsTrackEnabled("audio", index)) || await timeline.GetIsTrackLocked("audio", index)) continue;
+      const ranges: SfxTrack["ranges"] = [];
+      let foreign = false;
+      for (const item of (await timeline.GetItemListInTrack("audio", index)) || []) {
+        const media = await item.GetMediaPoolItem();
+        if (!media || !ours.has(String((await media.GetUniqueId()) || ""))) { foreign = true; break; }
+        ranges.push([Number(await item.GetStart()), Number(await item.GetEnd())]);
+      }
+      if (!foreign) tracks.push({ index, mode: String((await timeline.GetTrackSubType("audio", index)) || "").toLocaleLowerCase("en-US"), ranges });
+    }
+    return tracks;
+  }
+
   private async confirmTimelineInsert(
     timeline: NativeProxy,
     trackIndex: number,
     mediaPoolItemId: string,
     recordFrame: number,
-  ): Promise<boolean> {
+  ): Promise<NativeProxy | null> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const items = (await timeline.GetItemListInTrack("audio", trackIndex)) || [];
       for (const timelineItem of items) {
-        const start = Number(await timelineItem.GetStart());
+        if (Number(await timelineItem.GetStart()) !== recordFrame) continue;
         const mediaItem = await timelineItem.GetMediaPoolItem();
-        const itemId = mediaItem ? String((await mediaItem.GetUniqueId()) || "") : "";
-        if (start === recordFrame && itemId === mediaPoolItemId) return true;
+        if (mediaItem && String((await mediaItem.GetUniqueId()) || "") === mediaPoolItemId) return timelineItem;
       }
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    return false;
+    return null;
   }
 
   private async snapshotAudioTrackLengths(timeline: NativeProxy): Promise<number[]> {
@@ -573,6 +596,7 @@ export class NativeResolveHost implements ResolveHostAdapter {
       for (const [offset, marker] of Object.entries(markers)) {
         const frameOffset = Number(offset);
         if (!Number.isFinite(frameOffset)) continue;
+        if (sfxMarkerKey(markerName(marker))) continue;
         const data = marker && typeof marker === "object" ? marker as Record<string, unknown> : {};
         const label = String(data.name || data.note || "Timeline marker");
         const duration = Math.max(1 / frameRate, Number(data.duration) / frameRate || 1 / frameRate);
@@ -594,14 +618,14 @@ export class NativeResolveHost implements ResolveHostAdapter {
       if (!previous || moment.frame - previous.frame >= spacing) items.push(moment);
       else if (moment.reason === "Timeline marker" || moment.intensity > previous.intensity) items[items.length - 1] = moment;
       return items;
-    }, []).slice(0, 60);
+    }, []);
     await call("the final timeline context", this.assertContext(expected));
     return {
       timelineId: expected.timelineId,
       timelineName: expected.timelineName || "Timeline",
       frameRate,
       analyzedItems,
-      moments,
+      moments: sfxStrongest(moments, SFX_MAX_MOMENTS),
     };
   }
 
@@ -616,19 +640,43 @@ export class NativeResolveHost implements ResolveHostAdapter {
       const mediaPool = await project.GetMediaPool();
       const frameRate = parseFrameRate(await timeline.GetSetting("timelineFrameRate"));
       const validatedPaths = await Promise.all(request.placements.map((placement) => this.validateWavPath(placement.preparedPath)));
+      const items: SfxNewItem[] = [];
       let placed = 0;
-      const batch: { index?: Map<string, NativeProxy> } = {};
+      const { folder } = await this.ensureBin(project);
+      const bin = new Map<string, NativeProxy>();
+      const clips: NativeProxy[] = (await folder.GetClipList()) || [];
+      for (const clip of clips) {
+        const key = normalizeNativePath(await clipFilePath(clip));
+        if (!bin.has(key)) bin.set(key, clip);
+      }
+      const batch = { folder, bin };
+      const media = new Map<string, { item: NativeProxy; itemId: string; durationFrames: number | null }>();
+      const tracks = await this.sfxTracks(timeline, clips);
       try {
         for (let index = 0; index < request.placements.length; index += 1) {
           const placement = request.placements[index];
-          const { item } = await this.importInsideMutation(project, {
-            path: validatedPaths[index],
-            sourceId: placement.sourceId,
-            displayName: `SoundDesigner SFX · ${placement.displayName}`,
-          }, false, batch);
-          const durationFrames = await clipDurationFrames(item, frameRate);
-          const trackIndex = await this.chooseTrack(timeline, undefined, placement.channelMode, placement.recordFrame, durationFrames);
+          const filePath = validatedPaths[index];
+          let ready = media.get(filePath);
+          if (!ready) {
+            const { item, result } = await this.importInsideMutation(project, {
+              path: filePath,
+              sourceId: placement.sourceId,
+              displayName: `SoundDesigner SFX · ${placement.displayName}`,
+            }, false, batch);
+            media.set(filePath, ready = { item, itemId: result.mediaPoolItemId, durationFrames: await clipDurationFrames(item, frameRate) });
+          }
+          const { item, itemId, durationFrames } = ready;
+          const { recordFrame, channelMode } = placement;
           await this.assertContext(expected);
+          // Without a known duration overlaps cannot be checked, so the sound gets a track of its own.
+          let track = durationFrames ? tracks.find(({ mode, ranges }) => mode === channelMode
+            && ranges.every(([start, end]) => start >= recordFrame + durationFrames || end <= recordFrame)) : undefined;
+          if (!track) {
+            if (!(await timeline.AddTrack("audio", channelMode))) throw new ResolveHostError("TRACK_CREATE_FAILED", "Resolve could not create an audio track.");
+            track = { index: Number(await timeline.GetTrackCount("audio")), mode: channelMode, ranges: [] };
+            tracks.push(track);
+          }
+          const trackIndex = track.index;
           const appended = await mediaPool.AppendToTimeline([{
             mediaPoolItem: item,
             mediaType: 2,
@@ -636,18 +684,105 @@ export class NativeResolveHost implements ResolveHostAdapter {
             recordFrame: placement.recordFrame,
           }]);
           if (!Array.isArray(appended) || !appended.length) throw new ResolveHostError("INSERT_FAILED", `Resolve could not place ${placement.displayName}.`);
-          const itemId = String(await item.GetUniqueId());
-          if (!(await this.confirmTimelineInsert(timeline, trackIndex, itemId, placement.recordFrame))) {
+          const inserted = await this.confirmTimelineInsert(timeline, trackIndex, itemId, placement.recordFrame);
+          if (!inserted) {
             throw new ResolveHostError("INSERT_NOT_CONFIRMED", `Resolve did not confirm ${placement.displayName} on the timeline.`);
           }
           placed += 1;
+          track.ranges.push([recordFrame, Number(await inserted.GetEnd()) || Infinity]);
+          const insertedId = typeof inserted.GetUniqueId === "function" ? String((await inserted.GetUniqueId()) || "") : "";
+          if (insertedId) items.push({ id: insertedId, path: filePath, index, start: Number(await inserted.GetStart()) });
         }
+        await this.assertContext(expected);
       } catch (error) {
-        if (placed) throw new ResolveHostError("SFX_BATCH_PARTIAL", `${placed} SFX were placed before Resolve stopped the batch. Undo those timeline changes before retrying.`);
-        throw error;
+        if (!placed) throw error;
+        return { placed, items, warning: `Resolve stopped after ${placed} of ${request.placements.length} SFX: ${error instanceof Error ? error.message : String(error)}` };
       }
-      await this.assertContext(expected);
-      return { placed };
+      return { placed, items };
+    });
+  }
+
+  private async activeTimeline(timelineId: string): Promise<NativeProxy> {
+    const { timeline } = await this.projectAndTimeline();
+    if (!timeline || String((await timeline.GetUniqueId()) || "") !== timelineId) {
+      throw new ResolveHostError("CONTEXT_CHANGED", "Open the timeline this SFX plan belongs to, then try again.");
+    }
+    return timeline;
+  }
+
+  // Replaces the SoundDesigner plan markers, or only reads them without `markers`.
+  async sfxMarkers(request: ResolveSfxMarkersRequest): Promise<{ keys: number[] }> {
+    return this.enqueueMutation(async () => {
+      const timeline = await this.activeTimeline(request.timelineId);
+      const existing: Record<string, unknown> = (await timeline.GetMarkers()) || {};
+      if (!request.markers) return { keys: Object.values(existing).map((marker) => sfxMarkerKey(markerName(marker))).filter(Boolean) };
+      const taken = new Set<number>();
+      for (const [frame, marker] of Object.entries(existing)) {
+        if (!sfxMarkerKey(markerName(marker))) taken.add(Number(frame));
+        else if (!(await timeline.DeleteMarkerAtFrame(Number(frame)))) throw new ResolveHostError("MARKER_FAILED", "Resolve could not remove an old SFX marker.");
+      }
+      const frameRate = parseFrameRate(await timeline.GetSetting("timelineFrameRate"));
+      const keys: number[] = [];
+      for (const marker of request.markers) {
+        // Resolve holds one marker per frame; the editor's own marker keeps its place.
+        let frame = Math.round(marker.time * frameRate);
+        while (taken.has(frame)) frame += 1;
+        taken.add(frame);
+        if (await timeline.AddMarker(frame, "Yellow", sfxMarkerName(marker.key, marker.name), marker.comment, 1, "")) keys.push(marker.key);
+      }
+      return { keys };
+    });
+  }
+
+  // A clip must match both its ID and its source file.
+  private async findSfx(timeline: NativeProxy, items: SfxPlacedItem[]): Promise<Map<string, NativeProxy>> {
+    const paths = new Map(items.map((item) => [item.id, normalizeNativePath(item.path)]));
+    const found = new Map<string, NativeProxy>();
+    const count = Number(await timeline.GetTrackCount("audio")) || 0;
+    for (let track = 1; track <= count; track += 1) {
+      for (const item of (await timeline.GetItemListInTrack("audio", track)) || []) {
+        const id = typeof item.GetUniqueId === "function" ? String((await item.GetUniqueId()) || "") : "";
+        const expected = paths.get(id);
+        if (!expected) continue;
+        const media = await item.GetMediaPoolItem();
+        if (media && normalizeNativePath(await clipFilePath(media)) === expected) found.set(id, item);
+      }
+    }
+    return found;
+  }
+
+  // Looks up placed clips and removes the marked ones. A clip that was moved by hand is reported and left alone.
+  async changeSfx(request: ResolveSfxChangeRequest): Promise<ResolveSfxChangeResult> {
+    return this.enqueueMutation(async () => {
+      const timeline = await this.activeTimeline(request.timelineId);
+      const found = await this.findSfx(timeline, request.items);
+      const items: ResolveSfxChangeResult["items"] = [];
+      const doomed: SfxPlacedItem[] = [];
+      for (const { start, remove, ...item } of request.items) {
+        const clip = found.get(item.id);
+        const actual = clip ? Number(await clip.GetStart()) : start;
+        items.push({ state: !clip ? "gone" : actual !== start ? "moved" : "ok", start: actual });
+        if (clip && actual === start && remove) doomed.push(item);
+      }
+      if (doomed.length) {
+        await timeline.DeleteClips(doomed.map((item) => found.get(item.id)), false);
+        const left = await this.findSfx(timeline, doomed);
+        request.items.forEach((item, index) => { if (left.has(item.id)) items[index].state = "locked"; });
+      }
+      return { items };
+    });
+  }
+
+  // Removes the clips of one pass.
+  async removeSfx(request: ResolveSfxRemovalRequest): Promise<{ removed: number }> {
+    return this.enqueueMutation(async () => {
+      const timeline = await this.activeTimeline(request.timelineId);
+      const items = [...(await this.findSfx(timeline, request.items)).values()];
+      if (!items.length) return { removed: 0 };
+      await timeline.DeleteClips(items, false);
+      const left = (await this.findSfx(timeline, request.items)).size;
+      if (left) throw new ResolveHostError("SFX_UNDO_PARTIAL", `Resolve removed ${items.length - left} of ${items.length} SFX. Unlock their tracks and undo again.`);
+      return { removed: items.length };
     });
   }
 }

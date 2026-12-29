@@ -1,10 +1,16 @@
 import path from "node:path";
 import * as fs from "node:fs";
+import * as childProcess from "node:child_process";
+import * as https from "node:https";
+import * as os from "node:os";
 import { FreesoundCredentialStore } from "../../../../src/js/platform/credentials";
+import { AiError, AiService } from "../../../../src/js/platform/ai";
+import { EarsService } from "../../../../src/js/platform/ears";
+import type { AiPlanRequest } from "../../../../src/js/platform/aiSettings";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { ContractError, parseDragPath, parseExternalUrl, parseImportAudioRequest, parseInsertAudioRequest, parsePortableLibraryMetadata, parsePortablePreferences, parseResolveSfxAnalysisRequest, parseResolveSfxPlacementRequest } from "../../shared/contracts";
+import { ContractError, parseDragPath, parseExternalUrl, parseImportAudioRequest, parseInsertAudioRequest, parsePortableLibraryMetadata, parsePortablePreferences, parseResolveSfxAnalysisRequest, parseResolveSfxChangeRequest, parseResolveSfxMarkersRequest, parseResolveSfxPlacementRequest, parseResolveSfxRemovalRequest, parseSfxPassChange } from "../../shared/contracts";
 import { PLUGIN_VERSION, type BridgeResult, type CloudSfxMediaRequest, type CloudSfxSearchItem, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type GithubReleaseResponse, type LibraryLabelColor, type LibrarySnapshot, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioFile, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveContext, type StorageInfo } from "../../shared/types";
 import type { ResolveHostAdapter } from "../services/resolveHost";
 import { ResolveHostError } from "../services/resolveHost";
@@ -22,7 +28,7 @@ type LibraryFactory = () => LibraryService;
 type StorageFactory = () => StorageService;
 
 const publicError = (error: unknown): { code: string; message: string } => {
-  if (error instanceof ContractError || error instanceof ResolveHostError) {
+  if (error instanceof ContractError || error instanceof ResolveHostError || error instanceof AiError) {
     return { code: error.code, message: error.message };
   }
   console.error("SoundDesigner operation failed", error);
@@ -256,10 +262,15 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
     await getStorage().writePreferences(parsePortablePreferences(value), base == null ? undefined : parsePortablePreferences(base));
     return { saved: true as const };
   }));
-  handle("storage:get-library-metadata", () => safe<PortableLibraryMetadata | null>(async () =>
-    (await getStorage().readLibraryMetadata<PortableLibraryMetadata>()) ?? null));
+  handle("storage:get-library-metadata", () => safe<string | null>(() => getStorage().readLibraryMetadata()));
   handle("storage:save-library-metadata", (_event: unknown, value: unknown, base: unknown) => safe(async () => {
     await getStorage().writeLibraryMetadata(parsePortableLibraryMetadata(value), base == null ? undefined : parsePortableLibraryMetadata(base));
+    return { saved: true as const };
+  }));
+  handle("storage:get-sfx-passes", (_event: unknown, projectId: unknown) => safe(async () =>
+    getStorage().readSfxPasses(requireId(projectId, "Project ID"))));
+  handle("storage:update-sfx-passes", (_event: unknown, projectId: unknown, change: unknown) => safe(async () => {
+    await getStorage().updateSfxPasses(requireId(projectId, "Project ID"), parseSfxPassChange(change));
     return { saved: true as const };
   }));
   handle("storage:change-location", () => safe<StorageInfo | null>(async () => {
@@ -296,6 +307,12 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
   }));
   handle("resolve:place-sfx", (_event: unknown, value: unknown) =>
     safe(() => getHost().placeSfx(parseResolveSfxPlacementRequest(value))));
+  handle("resolve:sfx-markers", (_event: unknown, value: unknown) =>
+    safe(async () => getHost().sfxMarkers(parseResolveSfxMarkersRequest(value))));
+  handle("resolve:remove-sfx", (_event: unknown, value: unknown) =>
+    safe(async () => getHost().removeSfx(parseResolveSfxRemovalRequest(value))));
+  handle("resolve:change-sfx", (_event: unknown, value: unknown) =>
+    safe(async () => getHost().changeSfx(parseResolveSfxChangeRequest(value))));
   ipcMain.on("audio:start-drag", async (event: any, value: unknown) => {
     try {
       if (!isTrustedUiSender(event)) throw new ContractError("UNTRUSTED_SENDER", "Only the SoundDesigner window can start a drag.");
@@ -306,6 +323,26 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
       if (!event.sender.isDestroyed()) event.sender.send("audio:drag-error", publicError(error));
     }
   });
+  const aiNode = { childProcess, fs, https, os, path, process };
+  const ai = new AiService(aiNode, path.join(app.getPath("appData"), "SoundDesigner"));
+  handle("ai:status", (_event: unknown, value: unknown) => safe(() => {
+    const paths = value && typeof value === "object" ? value as Record<string, unknown> : {};
+    return ai.status(Object.fromEntries(Object.entries(paths).filter(([, item]) => typeof item === "string")));
+  }));
+  handle("ai:save-key", (_event: unknown, provider: unknown, value: unknown) => safe(async () => {
+    await ai.saveKey(provider, value);
+    return { saved: true as const };
+  }));
+  handle("ai:plan", (_event: unknown, value: unknown) => safe(() =>
+    ai.plan((value && typeof value === "object" ? value : {}) as AiPlanRequest)));
+  handle("ai:cancel", (_event: unknown, value: unknown) => safe(async () => ({ cancelled: ai.cancel(String(value)) })));
+  // The service checks every value itself. Its process ends with this one, when its input closes.
+  const ears = new EarsService(aiNode, ai);
+  handle("ears:status", (_event: unknown, location: unknown) => safe(() => ears.status(location)));
+  handle("ears:rank", (_event: unknown, location: unknown, query: unknown, files: unknown) => safe(() => ears.rank(location, query, files)));
+  handle("ears:find", (_event: unknown, location: unknown, query: unknown, file: unknown) => safe(() => ears.find(location, query, file)));
+  handle("ears:create", (_event: unknown, location: unknown, want: unknown) => safe(() => ears.create(location, want)));
+
   handle("audio:read-file", (_event: unknown, value: unknown) => safe<Uint8Array>(async () => {
     const filePath = requireAudioPath(value);
     const details = await stat(filePath);
@@ -432,7 +469,8 @@ export const registerIpcHandlers = (getHost: HostFactory, getLibrary: LibraryFac
     controller?.abort();
     return { cancelled: Boolean(controller) };
   }));
-  handle("library:get-snapshot", () => safe<LibrarySnapshot>(() => getLibrary().getSnapshot()));
+  handle("library:get-snapshot", (_event: unknown, known: unknown) =>
+    safe<LibrarySnapshot | null>(() => getLibrary().getSnapshot(typeof known === "number" ? known : undefined)));
   handle("library:add-folder", (event: any) => safe<LibrarySnapshot | null>(async () => {
     const selection = await dialog.showOpenDialog({
       title: "Add sound library",

@@ -54,6 +54,7 @@ const createMock = (synchronous = false) => {
   };
   let bin: any = null;
   const clipProperties: Record<string, string> = {};
+  const markers: Record<number, any> = { 96: { name: "Big whoosh", note: "transition", duration: 1 } };
   const rootFolder = {
     GetClipList: async () => rootClips,
     GetSubFolderList: async () => bin ? [bin] : [],
@@ -101,7 +102,9 @@ const createMock = (synchronous = false) => {
     AppendToTimeline: async (entries: any[]) => {
       appendCalls.push(entries);
       const entry = entries[0];
+      const timelineItemId = `item-${appendCalls.length}`;
       const timelineItem = {
+        GetUniqueId: async () => timelineItemId,
         GetStart: async () => entry.recordFrame,
         GetEnd: async () => entry.recordFrame + 100,
         GetMediaPoolItem: async () => entry.mediaPoolItem,
@@ -123,7 +126,17 @@ const createMock = (synchronous = false) => {
     GetItemListInTrack: async (type: string, index: number) => type === "video" ? index === 1 ? videoItems : [] : trackItems[index] || [],
     GetCurrentVideoItem: async () => videoItems[0],
     GetStartFrame: async () => 86400,
-    GetMarkers: async () => ({ 96: { name: "Big whoosh", note: "transition", duration: 1 } }),
+    GetMarkers: async () => ({ ...markers }),
+    AddMarker: async (frame: number, color: string, name: string, note: string, duration: number) => {
+      if (markers[frame]) return false;
+      markers[frame] = { color, name, note, duration };
+      return true;
+    },
+    DeleteMarkerAtFrame: async (frame: number) => delete markers[frame],
+    DeleteClips: async (items: any[]) => {
+      for (const list of Object.values(trackItems)) for (const item of items) if (list.includes(item)) list.splice(list.indexOf(item), 1);
+      return true;
+    },
     AddTrack: async () => {
       trackCount += 1;
       trackItems[trackCount] = [];
@@ -183,10 +196,12 @@ const createMock = (synchronous = false) => {
   return {
     workflow,
     mediaPool,
+    timeline,
     appendCalls,
     importedClips,
     movedClips,
     trackItems,
+    markers,
     workflowCalls,
     clipProperties,
     getCurrentFolder: () => currentFolder,
@@ -405,5 +420,85 @@ describe("Resolve host adapter", () => {
     expect(result.placed).toBe(1);
     expect(mock.appendCalls[0][0].recordFrame).toBe(86520);
     expect(mock.importedClips[0].clipName).toBe("SoundDesigner SFX · UI click");
+  });
+
+  test("never puts SFX on a track with other audio, and shares one track when they fit", async () => {
+    const file = await wavFixture();
+    const mock = createMock();
+    mock.clipProperties.Duration = "00:00:00:12";
+    mock.trackItems[2] = [{ GetStart: async () => 0, GetEnd: async () => 10, GetMediaPoolItem: async () => ({ GetUniqueId: async () => "dialogue" }) }];
+    const host = new NativeResolveHost(mock.workflow, "com.sound.designer.resolve");
+    const placement = { preparedPath: file, displayName: "Hit", sourceId: "hit", channelMode: "stereo" as const };
+    const place = (...frames: number[]) => host.placeSfx({ timelineId: "timeline-1", placements: frames.map((recordFrame) => ({ ...placement, recordFrame })) });
+    expect((await place(86520, 87520, 86525)).placed).toBe(3);
+    expect(mock.appendCalls.map(([entry]) => entry.trackIndex)).toEqual([3, 3, 4]);
+    await place(88520);
+    expect(mock.appendCalls[3][0].trackIndex).toBe(3);
+    expect(mock.trackItems[2]).toHaveLength(1);
+    expect(mock.importedClips).toHaveLength(1);
+  });
+
+  test("undoes exactly the SFX of one pass", async () => {
+    const file = await wavFixture();
+    const mock = createMock();
+    const host = new NativeResolveHost(mock.workflow, "com.sound.designer.resolve");
+    const place = (recordFrame: number) => host.placeSfx({ timelineId: "timeline-1", placements: [{ recordFrame, preparedPath: file, displayName: "Hit", sourceId: "hit", channelMode: "stereo" }] });
+    const first = await place(86520);
+    await place(87520);
+    expect(first.items).toEqual([{ id: "item-1", path: file, index: 0, start: 86520 }]);
+    const before = Object.values(mock.trackItems).flat().length;
+    expect(await host.removeSfx({ timelineId: "timeline-1", items: [{ id: "item-1", path: `${file}.other.wav` }] })).toEqual({ removed: 0 });
+    expect(await host.removeSfx({ timelineId: "timeline-1", items: first.items })).toEqual({ removed: 1 });
+    expect(Object.values(mock.trackItems).flat().length).toBe(before - 1);
+    expect(await host.removeSfx({ timelineId: "timeline-1", items: first.items })).toEqual({ removed: 0 });
+    mock.setTimelineId("timeline-2");
+    await expect(host.removeSfx({ timelineId: "timeline-1", items: first.items })).rejects.toThrow("Open the timeline");
+  });
+
+  test("removes placed SFX for a change unless they were moved by hand", async () => {
+    const file = await wavFixture();
+    const mock = createMock();
+    const host = new NativeResolveHost(mock.workflow, "com.sound.designer.resolve");
+    const placement = { preparedPath: file, displayName: "Hit", sourceId: "hit", channelMode: "stereo" as const };
+    const { items } = await host.placeSfx({ timelineId: "timeline-1", placements: [{ ...placement, recordFrame: 86520 }, { ...placement, recordFrame: 87520 }] });
+    const change = async (remove: boolean) => (await host.changeSfx({ timelineId: "timeline-1", items: [
+      { ...items[0], remove }, { ...items[1], start: 87519, remove }, { id: "nothing", path: file, start: 1, remove },
+    ] })).items.map((item) => item.state);
+    const before = Object.values(mock.trackItems).flat().length;
+    expect(await change(false)).toEqual(["ok", "moved", "gone"]);
+    expect(Object.values(mock.trackItems).flat().length).toBe(before);
+    const remove = mock.timeline.DeleteClips;
+    mock.timeline.DeleteClips = async () => false as never;
+    expect(await change(true)).toEqual(["locked", "moved", "gone"]);
+    mock.timeline.DeleteClips = remove;
+    expect(await change(true)).toEqual(["ok", "moved", "gone"]);
+    expect(Object.values(mock.trackItems).flat().length).toBe(before - 1);
+  });
+
+  test("reports the SFX already placed when a batch stops early", async () => {
+    const file = await wavFixture();
+    const mock = createMock();
+    const host = new NativeResolveHost(mock.workflow, "com.sound.designer.resolve");
+    const append = mock.mediaPool.AppendToTimeline;
+    mock.mediaPool.AppendToTimeline = async (entries: any[]) => mock.appendCalls.length ? [] : append(entries);
+    const placement = { preparedPath: file, displayName: "Hit", sourceId: "hit", channelMode: "stereo" as const };
+    const result = await host.placeSfx({ timelineId: "timeline-1", placements: [{ ...placement, recordFrame: 86520 }, { ...placement, recordFrame: 87520 }] });
+    expect(result.placed).toBe(1);
+    expect(result.items).toHaveLength(1);
+    expect(result.warning).toContain("1 of 2");
+  });
+
+  test("writes, reads and replaces only its own plan markers", async () => {
+    const mock = createMock();
+    const host = new NativeResolveHost(mock.workflow, "com.sound.designer.resolve");
+    const markers = [{ key: 1, time: 1, name: "click: Tap", comment: "note" }, { key: 2, time: 4, name: "whoosh: Air", comment: "note" }];
+    expect(await host.sfxMarkers({ timelineId: "timeline-1", markers })).toEqual({ keys: [1, 2] });
+    expect(mock.markers[96].name).toBe("Big whoosh");
+    expect(mock.markers[97].name).toContain("whoosh: Air");
+    expect((await host.analyzeSfx("markers", "detailed")).moments).toHaveLength(1);
+    delete mock.markers[24];
+    expect(await host.sfxMarkers({ timelineId: "timeline-1" })).toEqual({ keys: [2] });
+    await host.sfxMarkers({ timelineId: "timeline-1", markers: [] });
+    expect(Object.keys(mock.markers)).toEqual(["96"]);
   });
 });

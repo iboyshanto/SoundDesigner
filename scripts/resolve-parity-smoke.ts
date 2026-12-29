@@ -35,7 +35,7 @@ const details = { path: "C:\\Shared\\Downloads\\hit.mp3", size: 8, modifiedAt: 4
     },
     library: { onScanProgress: (listener: any) => { scanListener = listener; return () => { scanListener = undefined; }; } },
     storage: {
-      getLibraryMetadata: async () => ok(nativeMetadata),
+      getLibraryMetadata: async () => ok(nativeMetadata ? JSON.stringify(nativeMetadata) : null),
       saveLibraryMetadata: async (value: any) => { nativeMetadata = parsePortableLibraryMetadata(structuredClone(value)); return ok({ saved: true }); },
     },
     resolve: {
@@ -43,7 +43,7 @@ const details = { path: "C:\\Shared\\Downloads\\hit.mp3", size: 8, modifiedAt: 4
       importAudio: async () => { throw new Error("Redundant import before insertion"); },
       insertAudio: async (value: any) => { assert.equal(value.channelMode, "mono"); assert.equal(value.projectId, "project-1"); calls.push("insert"); return ok({ trackIndex: 1, target: "timeline-track" }); },
       analyzeSfx: async () => ok({ timelineId: "timeline-1", timelineName: "Main", frameRate: 24, analyzedItems: 1, moments: [{ frame: 86424, time: 1, duration: 1, intensity: 1, type: "click", source: "item", reason: "edit" }] }),
-      placeSfx: async (value: any) => { assert.equal(value.placements[0].recordFrame, 86414); assert.equal(value.placements[0].channelMode, "mono"); assert.equal(value.placements[0].sourceId, "short-id"); calls.push("sfx"); return ok({ placed: 1 }); },
+      placeSfx: async (value: any) => { assert.equal(value.placements[0].recordFrame, 86414); assert.equal(value.placements[0].channelMode, "mono"); assert.equal(value.placements[0].sourceId, "short-id"); assert.equal(value.timelineId, "timeline-1"); calls.push("sfx"); return ok({ placed: 1, items: [{ id: "item-1", path: value.placements[0].preparedPath }] }); },
     },
   },
 };
@@ -59,10 +59,7 @@ globalThis.fetch = (async (url) => {
 }) as typeof fetch;
 const { searchCloudLibrary, resolveCloudPreview } = await import("../src/js/main/cloudLibrary");
 const { searchFreesound } = await import("../src/js/main/freesound");
-const { fileUrl, sameNativePath, nativePathsOverlap, folderNameFromPath, audioExtensionFromPath, normalizeDialogPath } = await import("../src/js/main/library");
-assert.equal(nativePathsOverlap("C:\\SFX", "c:\\sfx\\Hits"), true, "A folder inside an indexed folder overlaps");
-assert.equal(nativePathsOverlap("/Volumes/SFX/Hits", "/Volumes/SFX"), true, "A folder containing an indexed folder overlaps");
-assert.equal(nativePathsOverlap("/Volumes/SFX", "/Volumes/SFX Extra"), false, "Sibling folders sharing a prefix do not overlap");
+const { fileUrl, sameNativePath, folderNameFromPath, audioExtensionFromPath, normalizeDialogPath } = await import("../src/js/main/library");
 assert.equal(sameNativePath("/Volumes/SFX/Cafe\u0301/Hit.wav", "/Volumes/SFX/Café/Hit.wav"), true);
 assert.equal(sameNativePath("/Volumes/SFX/Hit.wav", "/Volumes/SFX/hit.wav"), false);
 assert.equal(sameNativePath("/Volumes/SFX/Folder\\", "/Volumes/SFX/Folder"), false);
@@ -216,9 +213,9 @@ scanListener!({ files: 12, folders: 3, currentPath: "C:\\SFX" });
 assert.equal(scanFiles, 12);
 stopScanProgress();
 assert.equal(scanListener, undefined);
-await adapter.sfx.analyze("comp", "balanced");
-assert.equal((await adapter.sfx.place(1, [{ frame: 86426, time: 1 + 2 / 24, path: fx.sound.path, name: "Hit", sourceId: "short-id", channels: 1, peakOffset: 0.5, gainDb: -8 }])).ok, true);
-assert.equal((await adapter.sfx.place(1, [{ time: 1, path: fx.sound.path, name: "Hit", peakOffset: 0, gainDb: -8 }])).ok, false, "Missing absolute frames must fail closed");
+const { compositionId: timelineId } = await adapter.sfx.analyze("comp", "balanced");
+assert.equal((await adapter.sfx.place(timelineId, [{ frame: 86426, time: 1 + 2 / 24, path: fx.sound.path, name: "Hit", sourceId: "short-id", channels: 1, peakOffset: 0.5, gainDb: -8 }])).ok, true);
+assert.equal((await adapter.sfx.place(timelineId, [{ time: 1, path: fx.sound.path, name: "Hit", peakOffset: 0, gainDb: -8 }])).ok, false, "Missing absolute frames must fail closed");
 assert.ok(calls.includes("sfx"));
 const readPaths: string[] = [];
 window.soundDesigner!.audio.readFile = async (path: string) => { readPaths.push(path); return ok(new Uint8Array([1, 2, 3])) as any; };
@@ -229,8 +226,8 @@ const quiet = await prepareAudioForHost(local, { ...options, conversionPolicy: "
 assert.equal(quiet.sound.channels, 1);
 assert.ok(quiet.gainDb < -47.9, "Assistant must support its full gain range");
 const sheet = await readFile(new URL("../src/js/main/components/SfxAssistantSheet.svelte", import.meta.url), "utf8");
-assert.ok(sheet.includes("(isResolve || !sound.path)"), "Assistant must prepare local Resolve files too");
-assert.ok(sheet.includes("isResolve ? Number(gainDb) : undefined"));
+assert.ok(sheet.includes("const source = await onPrepareRemote(sound, isResolve ? 0 : undefined, part);"), "Assistant must prepare local files in every host");
+assert.ok(sheet.includes("await onPrepareRemote(sound, gainDb, part)"), "Resolve gets its level written into the prepared file");
 assert.ok(app.includes("onPrepareRemote={prepareAssistantSound}"));
 const assistantFunction = app.match(/const prepareAssistantSound = [\s\S]*?\n  };/)?.[0];
 assert.ok(assistantFunction);

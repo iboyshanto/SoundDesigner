@@ -1,10 +1,11 @@
 import { crypto, fs, path } from "../../lib/cep/node";
 import { nativePathKey } from "../../platform/nativePaths";
-import { MANIFEST, ManifestStore, emptyManifest, isObject, mergeChanges } from "../../platform/manifestStore";
+import { MANIFEST, ManifestStore, emptyManifest, isObject, mergeChanges, parsePart } from "../../platform/manifestStore";
 import { normalizeDialogPath } from "../../main/library";
 import { safeName } from "../../main/projectAudio";
 import type { HostProjectContext } from "../../main/types";
-import type { AudioStorageMode, PlatformPortablePreferences, PlatformStorageInfo } from "../../platform/types";
+import type { SfxPass } from "../../../shared/sfx";
+import type { AudioStorageMode, PlatformPortablePreferences, PlatformStorageInfo, SfxPassChange } from "../../platform/types";
 
 const DIRECTORIES = ["Downloads", "Converted", "Processed", "Segments", "Waveforms", "Metadata", "Temp"];
 const cleanName = (value: string) => safeName(value, "Adobe Project");
@@ -80,40 +81,43 @@ export class AdobeStorageService {
   }
 
   async getPreferences(): Promise<PlatformPortablePreferences | null> {
-    return ((await this.store.read()).preferences as PlatformPortablePreferences | undefined) || null;
+    return parsePart<PlatformPortablePreferences>(await this.store.part("preferences")) || null;
   }
 
   async savePreferences(value: PlatformPortablePreferences, base?: PlatformPortablePreferences | null): Promise<void> {
-    await this.store.update((manifest) => { manifest.preferences = mergeChanges(manifest.preferences, value, base, 1); });
+    await this.store.update((part) => ({ preferences: JSON.stringify(mergeChanges(parsePart(part("preferences")), value, base, 1)) }));
   }
 
-  async getLibrary<T>(): Promise<T | null> {
-    return ((await this.store.read()).library as T | undefined) || null;
+  /** The library as JSON text, so an unchanged library is recognized without parsing it. */
+  async getLibraryText(): Promise<string> {
+    return await this.store.part("library") ?? "null";
   }
 
-  async saveLibrary(value: unknown, expected?: string): Promise<void> {
-    await this.store.update((manifest) => {
-      if (expected !== undefined && JSON.stringify(manifest.library ?? null) !== expected) {
+  /** Returns the saved text, which is what `expected` must be next time. */
+  async saveLibrary(value: unknown, expected?: string): Promise<string> {
+    const library = JSON.stringify(value);
+    await this.store.update((part) => {
+      if (expected !== undefined && (part("library") ?? "null") !== expected) {
         throw new Error("The sound library changed in another window. Refresh it and retry this operation.");
       }
-      manifest.library = value;
+      return { library };
     });
+    return library;
   }
 
-  async getLibraryMetadata(): Promise<unknown | null> {
-    return (await this.store.read()).libraryMetadata || null;
+  /** JSON text; null when nothing is stored. */
+  async getLibraryMetadata(): Promise<string | null> {
+    return await this.store.part("libraryMetadata") ?? null;
   }
 
   async saveLibraryMetadata(value: unknown, base?: unknown): Promise<void> {
-    await this.store.update((manifest) => { manifest.libraryMetadata = mergeChanges(manifest.libraryMetadata, value, base, 3); });
+    await this.store.update((part) => ({ libraryMetadata: JSON.stringify(mergeChanges(parsePart(part("libraryMetadata")), value, base, 3)) }));
   }
 
   async getProjectRoot(project: HostProjectContext): Promise<string> {
     if (!project.ok || !project.projectPath || !project.projectDirectory || !project.projectName) throw new Error(project.message || "Save the Adobe project before preparing audio.");
     if (this.audioStorageMode === "central" && !this.root) throw new Error("Choose a central audio folder in Settings before preparing audio.");
-    const projectPath = nativePathKey(path.resolve(project.projectPath), path.sep === "\\");
-    const normalizedPath = path.sep === "\\" ? projectPath.replace(/\\/g, "/") : projectPath;
-    const projectId = crypto.createHash("sha256").update(normalizedPath).digest("hex").slice(0, 16);
+    const projectId = this.projectId(project.projectPath);
     const projectRoot = this.audioStorageMode === "project"
       ? path.join(project.projectDirectory, "SoundDesigner", cleanName(project.projectName))
       : path.join(this.root, "Projects", "adobe", `${cleanName(project.projectName)}--${projectId}`);
@@ -122,6 +126,20 @@ export class AdobeStorageService {
       fs.mkdirSync(path.join(projectRoot, relative), { recursive: true });
     }
     return projectRoot;
+  }
+
+  async getSfxPasses(projectPath: string): Promise<SfxPass[]> {
+    return this.store.readSfxPasses(this.projectId(projectPath));
+  }
+
+  async updateSfxPasses(projectPath: string, change: SfxPassChange): Promise<void> {
+    await this.store.updateSfxPasses(this.projectId(projectPath), change);
+  }
+
+  private projectId(value: string): string {
+    const projectPath = nativePathKey(path.resolve(value), path.sep === "\\");
+    const normalizedPath = path.sep === "\\" ? projectPath.replace(/\\/g, "/") : projectPath;
+    return crypto.createHash("sha256").update(normalizedPath).digest("hex").slice(0, 16);
   }
 
   private async ensureManifest() {

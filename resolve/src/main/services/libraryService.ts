@@ -85,7 +85,8 @@ const assertNotAborted = (signal: AbortSignal): void => {
 export class LibraryService {
   private document: LibraryDocument = emptyDocument();
   private loaded = false;
-  private baseline = "null";
+  // The stored text this document was read from or saved as. Empty: read it again.
+  private baseline = "";
   private operations: Promise<unknown> = Promise.resolve();
   private scanController: AbortController | null = null;
 
@@ -93,17 +94,20 @@ export class LibraryService {
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const pending = this.operations.then(operation);
-    this.operations = pending.catch(() => {});
+    // A failed operation may have changed the document halfway.
+    this.operations = pending.catch(() => { this.baseline = ""; });
     return pending;
   }
 
   private async load(force = false): Promise<void> {
     if (this.loaded && !force) return;
     this.loaded = true;
-    this.document = emptyDocument();
     try {
-      const parsed = await this.storage.readLibrary<Partial<LibraryDocument>>();
-      this.baseline = JSON.stringify(parsed ?? null);
+      const text = await this.storage.readLibraryText();
+      if (text === this.baseline) return;
+      this.document = emptyDocument();
+      const parsed = JSON.parse(text) as Partial<LibraryDocument> | null;
+      this.baseline = text;
       if (!parsed) return;
       if (parsed.version !== 1 || !parsed.snapshot) throw new ResolveHostError("LIBRARY_INDEX_INVALID", "The SoundDesigner library index is invalid. Restore a valid backup before changing it.");
       this.document = {
@@ -125,9 +129,7 @@ export class LibraryService {
   }
 
   private async save(): Promise<void> {
-    const serialized = JSON.stringify(this.document);
-    await this.storage.writeLibrary(this.document, this.baseline);
-    this.baseline = serialized;
+    this.baseline = await this.storage.writeLibrary(this.document, this.baseline);
   }
 
   private hydrateMetadata(folder: LibraryFolder, sounds: LibrarySound[]): void {
@@ -272,10 +274,11 @@ export class LibraryService {
     return { folder, sounds };
   }
 
-  async getSnapshot(): Promise<LibrarySnapshot> {
+  /** Null when nothing changed since the snapshot with this `updatedAt`. */
+  async getSnapshot(known?: number): Promise<LibrarySnapshot | null> {
     return this.exclusive(async () => {
       await this.load(this.scanController === null);
-      return structuredClone(this.document.snapshot);
+      return known && known === this.document.snapshot.updatedAt ? null : structuredClone(this.document.snapshot);
     });
   }
 

@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import { ResolveHostError } from "./resolveHost";
-import { MANIFEST as manifestName, ManifestStore, emptyManifest, isObject, mergeChanges } from "../../../../src/js/platform/manifestStore";
+import type { SfxPassChange } from "../../shared/types";
+import type { SfxPass } from "../../../../src/shared/sfx";
+import { MANIFEST as manifestName, ManifestStore, emptyManifest, isObject, mergeChanges, parsePart } from "../../../../src/js/platform/manifestStore";
 
 export type StorageInfo = {
   root: string;
@@ -54,14 +56,12 @@ export class StorageService {
     this.selectedRoot = path.resolve(configuredRoot || this.defaultRoot);
     await this.ensureManifest();
     await this.ensureAudioRoot();
-    if (this.legacyPointerDirectory && this.root === path.resolve(legacyRoot || this.defaultRoot) && await this.readLibrary() === undefined) {
+    if (this.legacyPointerDirectory && this.root === path.resolve(legacyRoot || this.defaultRoot) && await this.store.part("library") === undefined) {
       let legacy: unknown;
       try { legacy = JSON.parse(await readFile(path.join(this.legacyPointerDirectory, "library-index.json"), "utf8")); } catch { /* No legacy index. */ }
-      if (isObject(legacy)) await this.store.update((manifest) => {
-        if (manifest.library === undefined) {
-          manifest.library = legacy;
-          manifest.migrations.resolveLegacyLibrary = { source: this.legacyPointerDirectory, importedAt: new Date().toISOString() };
-        }
+      if (isObject(legacy)) await this.store.update((part) => part("library") !== undefined ? {} : {
+        library: JSON.stringify(legacy),
+        migrations: JSON.stringify({ ...parsePart<object>(part("migrations")), resolveLegacyLibrary: { source: this.legacyPointerDirectory, importedAt: new Date().toISOString() } }),
       });
     }
     await this.savePointer();
@@ -72,33 +72,46 @@ export class StorageService {
     return (await stat(path.join(directory, manifestName)).catch(() => null))?.isFile() === true;
   }
 
-  async readLibrary<T>(): Promise<T | undefined> {
-    return (await this.store.read()).library as T | undefined;
+  /** The library as JSON text, so an unchanged library is recognized without parsing it. */
+  async readLibraryText(): Promise<string> {
+    return await this.store.part("library") ?? "null";
   }
 
-  async writeLibrary(value: unknown, expected?: string): Promise<void> {
-    await this.store.update((manifest) => {
-      if (expected !== undefined && JSON.stringify(manifest.library ?? null) !== expected) {
+  /** Returns the saved text, which is what `expected` must be next time. */
+  async writeLibrary(value: unknown, expected?: string): Promise<string> {
+    const library = JSON.stringify(value);
+    await this.store.update((part) => {
+      if (expected !== undefined && (part("library") ?? "null") !== expected) {
         throw new ResolveHostError("LIBRARY_CHANGED", "The sound library changed in another window. Refresh it and retry this operation.");
       }
-      manifest.library = value;
+      return { library };
     });
+    return library;
   }
 
   async readPreferences<T>(): Promise<T | undefined> {
-    return (await this.store.read()).preferences as T | undefined;
+    return parsePart<T>(await this.store.part("preferences"));
   }
 
   async writePreferences(value: unknown, base?: unknown): Promise<void> {
-    await this.store.update((manifest) => { manifest.preferences = mergeChanges(manifest.preferences, value, base, 1); });
+    await this.store.update((part) => ({ preferences: JSON.stringify(mergeChanges(parsePart(part("preferences")), value, base, 1)) }));
   }
 
-  async readLibraryMetadata<T>(): Promise<T | undefined> {
-    return (await this.store.read()).libraryMetadata as T | undefined;
+  /** JSON text; null when nothing is stored. */
+  async readLibraryMetadata(): Promise<string | null> {
+    return await this.store.part("libraryMetadata") ?? null;
   }
 
   async writeLibraryMetadata(value: unknown, base?: unknown): Promise<void> {
-    await this.store.update((manifest) => { manifest.libraryMetadata = mergeChanges(manifest.libraryMetadata, value, base, 3); });
+    await this.store.update((part) => ({ libraryMetadata: JSON.stringify(mergeChanges(parsePart(part("libraryMetadata")), value, base, 3)) }));
+  }
+
+  async readSfxPasses(projectId: string): Promise<SfxPass[]> {
+    return this.store.readSfxPasses(projectId);
+  }
+
+  async updateSfxPasses(projectId: string, change: SfxPassChange): Promise<void> {
+    await this.store.updateSfxPasses(projectId, change);
   }
 
   async changeRoot(nextRoot: string): Promise<StorageInfo> {

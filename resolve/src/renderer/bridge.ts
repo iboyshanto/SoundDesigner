@@ -1,5 +1,5 @@
 import type { HostProjectContext, HostResult, InsertAudioRequest, LibraryFolder, SoundFile } from "../../../src/js/main/types";
-import type { SfxAnalysis, SfxDensity, SfxPlacement, SfxPlacementResult, SfxScope } from "../../../src/js/main/sfxAssistant";
+import type { SfxAnalysis, SfxChangeResult, SfxDensity, SfxItemChange, SfxMarker, SfxMarkerResult, SfxPass, SfxPlacement, SfxPlacementResult, SfxRemovalResult, SfxScope } from "../../../src/js/main/sfxAssistant";
 import type { AfterEffectsAudioDragState, PlatformResult, SoundDesignerPlatform } from "../../../src/js/platform/types";
 import type { BridgeResult, ResolveSfxScope, SoundDesignerBridge } from "../shared/types";
 
@@ -15,7 +15,7 @@ const bridge = (): SoundDesignerBridge => {
 const asPlatformResult = <T>(result: BridgeResult<T>): PlatformResult<T> =>
   result.ok ? result : { ok: false, error: result.error };
 
-const librarySnapshot = (snapshot: Awaited<ReturnType<SoundDesignerBridge["library"]["getSnapshot"]>>): PlatformResult<{ folders: LibraryFolder[]; sounds: SoundFile[]; updatedAt: number }> => {
+const librarySnapshot = (snapshot: Awaited<ReturnType<SoundDesignerBridge["library"]["rescan"]>>): PlatformResult<{ folders: LibraryFolder[]; sounds: SoundFile[]; updatedAt: number }> => {
   if (!snapshot.ok) return { ok: false, error: snapshot.error };
   return {
     ok: true,
@@ -31,8 +31,8 @@ const failure = (message: string): HostResult => ({ ok: false, host: "resolve", 
 const resolveScope = (scope: SfxScope): ResolveSfxScope => scope === "selected" ? "markers" : "timeline";
 const resolveProjectId = (projectPath?: string): string | undefined => projectPath?.startsWith("resolve:") ? projectPath.slice(8) || undefined : undefined;
 
-let analyzedTimelineId = "";
 let analyzedFrameRate = 0;
+let analyzedStartFrame = 0;
 
 const getContext = async (): Promise<HostProjectContext> => {
   const result = await bridge().resolve.getContext();
@@ -76,15 +76,16 @@ const organizeAudio = async (request: InsertAudioRequest): Promise<HostResult> =
 };
 
 const analyzeSfx = async (scope: SfxScope, density: SfxDensity): Promise<SfxAnalysis> => {
-  analyzedTimelineId = "";
+  analyzedFrameRate = 0;
   const result = await bridge().resolve.analyzeSfx(resolveScope(scope), density);
   if (!result.ok) return { ok: false, message: result.error.message, compositionId: 0, compositionName: "", frameDuration: 0, analyzedLayers: 0, moments: [] };
-  analyzedTimelineId = result.data.timelineId;
   analyzedFrameRate = result.data.frameRate;
+  const first = result.data.moments[0];
+  analyzedStartFrame = first ? Math.round(first.frame - first.time * analyzedFrameRate) : 0;
   return {
     ok: true,
     message: `Analyzed ${result.data.analyzedItems} Resolve timeline items.`,
-    compositionId: 1,
+    compositionId: result.data.timelineId,
     compositionName: result.data.timelineName,
     frameDuration: result.data.frameRate > 0 ? 1 / result.data.frameRate : 0,
     analyzedLayers: result.data.analyzedItems,
@@ -100,22 +101,46 @@ const analyzeSfx = async (scope: SfxScope, density: SfxDensity): Promise<SfxAnal
   };
 };
 
-const placeSfx = async (_compositionId: number, placements: SfxPlacement[]): Promise<SfxPlacementResult> => {
-  if (!analyzedTimelineId || analyzedFrameRate <= 0) return { ok: false, message: "Analyze the active Resolve timeline before placing SFX.", placed: 0 };
-  if (placements.some(placement => !Number.isFinite(placement.frame))) return { ok: false, message: "Resolve placement frames are unavailable. Analyze the timeline again.", placed: 0 };
+const placeSfx = async (compositionId: number | string, placements: SfxPlacement[]): Promise<SfxPlacementResult> => {
+  if (analyzedFrameRate <= 0) return { ok: false, message: "Analyze the active Resolve timeline before placing SFX.", placed: 0, items: [] };
+  if (placements.some(placement => !Number.isFinite(placement.frame))) return { ok: false, message: "Resolve placement frames are unavailable. Analyze the timeline again.", placed: 0, items: [] };
+  const wantedFrame = (placement: SfxPlacement) => Math.round(placement.frame! - placement.peakOffset * analyzedFrameRate);
+  const late = placements.filter((placement) => wantedFrame(placement) < analyzedStartFrame).length;
   const result = await bridge().resolve.placeSfx({
-    timelineId: analyzedTimelineId,
+    timelineId: String(compositionId),
     placements: placements.map((placement) => ({
-      recordFrame: Math.max(0, Math.round(placement.frame! - placement.peakOffset * analyzedFrameRate)),
+      // shortcut: a sound that should begin before the timeline starts with it, so its hit is late; trim the prepared WAV if that matters.
+      recordFrame: Math.max(analyzedStartFrame, wantedFrame(placement)),
       preparedPath: placement.path,
       displayName: placement.name,
       sourceId: placement.sourceId || placement.path,
       channelMode: placement.channels === 1 ? "mono" : "stereo",
     })),
   });
+  if (!result.ok) return { ok: false, message: result.error.message, placed: 0, items: [] };
+  const { placed, items, warning } = result.data;
+  return {
+    ok: !warning,
+    message: warning || `Placed ${placed} SFX in DaVinci Resolve.${late ? ` ${late} at the timeline start may land late.` : ""}`,
+    placed, items,
+  };
+};
+
+const sfxMarkers = async (compositionId: number | string, markers?: SfxMarker[]): Promise<SfxMarkerResult> => {
+  const result = await bridge().resolve.sfxMarkers({ timelineId: String(compositionId), markers });
+  return result.ok ? { ok: true, message: "", keys: result.data.keys } : { ok: false, message: result.error.message, keys: [] };
+};
+
+const removeSfx = async (pass: SfxPass): Promise<SfxRemovalResult> => {
+  const result = await bridge().resolve.removeSfx({ timelineId: pass.compositionId, items: pass.items });
   return result.ok
-    ? { ok: true, message: `Placed ${result.data.placed} SFX in DaVinci Resolve.`, placed: result.data.placed }
-    : { ok: false, message: result.error.message, placed: 0 };
+    ? { ok: true, message: `Removed ${result.data.removed} SFX clips.`, removed: result.data.removed }
+    : { ok: false, message: result.error.message, removed: 0 };
+};
+
+const changeSfx = async (compositionId: number | string, items: SfxItemChange[]): Promise<SfxChangeResult> => {
+  const result = await bridge().resolve.changeSfx({ timelineId: String(compositionId), items: items.map(({ id, path, start, remove }) => ({ id, path, start, remove: Boolean(remove) })) });
+  return result.ok ? { ok: true, message: "", items: result.data.items } : { ok: false, message: result.error.message, items: [] };
 };
 
 export const createResolvePlatform = (): SoundDesignerPlatform => ({
@@ -148,10 +173,16 @@ export const createResolvePlatform = (): SoundDesignerPlatform => ({
     saveLibraryMetadata: async (value, base) => asPlatformResult(await bridge().storage.saveLibraryMetadata(JSON.parse(JSON.stringify(value)), base === undefined ? undefined : JSON.parse(JSON.stringify(base)))),
     changeLocation: async () => asPlatformResult(await bridge().storage.changeLocation()),
     getProjectRoot: async () => ({ ok: false, error: { code: "UNSUPPORTED", message: "Resolve project storage is managed by the native audio service." } }),
+    getSfxPasses: async (projectPath) => asPlatformResult(await bridge().storage.getSfxPasses(resolveProjectId(projectPath) || "")),
+    updateSfxPasses: async (projectPath, change) => asPlatformResult(await bridge().storage.updateSfxPasses(resolveProjectId(projectPath) || "", change)),
   },
   library: {
     onScanProgress: (listener) => bridge().library.onScanProgress(listener),
-    getSnapshot: async () => librarySnapshot(await bridge().library.getSnapshot()),
+    getSnapshot: async (known) => {
+      const result = await bridge().library.getSnapshot(known);
+      if (!result.ok) return asPlatformResult(result);
+      return result.data === null ? { ok: true, data: null } : librarySnapshot({ ok: true, data: result.data });
+    },
     addFolder: async () => {
       const result = await bridge().library.addFolder();
       if (!result.ok) return { ok: false, error: result.error };
@@ -189,5 +220,17 @@ export const createResolvePlatform = (): SoundDesignerPlatform => ({
     download: async (value) => asPlatformResult(await bridge().cloud.downloadCloudSfx(value as Parameters<SoundDesignerBridge["cloud"]["downloadCloudSfx"]>[0])),
   },
   updates: { getLatestRelease: async (etag) => asPlatformResult(await bridge().runtime.getLatestRelease(etag)) },
-  sfx: { analyze: analyzeSfx, place: placeSfx },
+  sfx: { analyze: analyzeSfx, place: placeSfx, markers: sfxMarkers, remove: removeSfx, change: changeSfx },
+  ai: {
+    status: async (customPaths) => asPlatformResult(await bridge().ai.status(customPaths)),
+    saveKey: async (provider, value) => asPlatformResult(await bridge().ai.saveKey(provider, value)),
+    plan: async (request) => asPlatformResult(await bridge().ai.plan(request)),
+    cancel: async (operationId) => asPlatformResult(await bridge().ai.cancel(operationId)),
+  },
+  ears: {
+    status: async (path) => asPlatformResult(await bridge().ears.status(path)),
+    rank: async (path, query, files) => asPlatformResult(await bridge().ears.rank(path, query, files)),
+    find: async (path, query, file) => asPlatformResult(await bridge().ears.find(path, query, file)),
+    create: async (path, want) => asPlatformResult(await bridge().ears.create(path, want)),
+  },
 });

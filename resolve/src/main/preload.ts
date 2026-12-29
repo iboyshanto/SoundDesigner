@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
-import { PLUGIN_VERSION, type BridgeError, type CloudSfxMediaRequest, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type ImportAudioRequest, type InsertAudioRequest, type LibraryScanProgress, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveSfxDensity, type ResolveSfxPlacementRequest, type ResolveSfxScope, type SoundDesignerBridge } from "../shared/types";
+import { PLUGIN_VERSION, type BridgeError, type CloudSfxMediaRequest, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type ImportAudioRequest, type InsertAudioRequest, type LibraryScanProgress, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveSfxChangeRequest, type ResolveSfxDensity, type ResolveSfxMarkersRequest, type ResolveSfxPlacementRequest, type ResolveSfxRemovalRequest, type ResolveSfxScope, type SfxPassChange, type SoundDesignerBridge } from "../shared/types";
+import type { AiAppId, AiPlanRequest, AiProviderId } from "../../../src/js/platform/aiSettings";
 
 const bridge: SoundDesignerBridge = {
   runtime: {
@@ -19,6 +20,8 @@ const bridge: SoundDesignerBridge = {
     getLibraryMetadata: () => ipcRenderer.invoke("storage:get-library-metadata"),
     saveLibraryMetadata: (value: PortableLibraryMetadata, base?: PortableLibraryMetadata | null) => ipcRenderer.invoke("storage:save-library-metadata", value, base),
     changeLocation: () => ipcRenderer.invoke("storage:change-location"),
+    getSfxPasses: (projectId: string) => ipcRenderer.invoke("storage:get-sfx-passes", projectId),
+    updateSfxPasses: (projectId: string, change: SfxPassChange) => ipcRenderer.invoke("storage:update-sfx-passes", projectId, change),
   },
   resolve: {
     getContext: () => ipcRenderer.invoke("resolve:get-context"),
@@ -27,6 +30,21 @@ const bridge: SoundDesignerBridge = {
     insertAudio: (request: InsertAudioRequest) => ipcRenderer.invoke("resolve:insert-audio", request),
     analyzeSfx: (scope: ResolveSfxScope, density: ResolveSfxDensity) => ipcRenderer.invoke("resolve:analyze-sfx", { scope, density }),
     placeSfx: (request: ResolveSfxPlacementRequest) => ipcRenderer.invoke("resolve:place-sfx", request),
+    sfxMarkers: (request: ResolveSfxMarkersRequest) => ipcRenderer.invoke("resolve:sfx-markers", request),
+    removeSfx: (request: ResolveSfxRemovalRequest) => ipcRenderer.invoke("resolve:remove-sfx", request),
+    changeSfx: (request: ResolveSfxChangeRequest) => ipcRenderer.invoke("resolve:change-sfx", request),
+  },
+  ai: {
+    status: (customPaths?: Partial<Record<AiAppId, string>>) => ipcRenderer.invoke("ai:status", customPaths),
+    saveKey: (provider: AiProviderId, value: string) => ipcRenderer.invoke("ai:save-key", provider, value),
+    plan: (request: AiPlanRequest) => ipcRenderer.invoke("ai:plan", request),
+    cancel: (operationId: string) => ipcRenderer.invoke("ai:cancel", operationId),
+  },
+  ears: {
+    status: (path: string) => ipcRenderer.invoke("ears:status", path),
+    rank: (path: string, query: string, files: string[]) => ipcRenderer.invoke("ears:rank", path, query, files),
+    find: (path: string, query: string, file: string) => ipcRenderer.invoke("ears:find", path, query, file),
+    create: (path: string, want: string) => ipcRenderer.invoke("ears:create", path, want),
   },
   audio: {
     startDrag: async (request: ImportAudioRequest) => {
@@ -56,7 +74,7 @@ const bridge: SoundDesignerBridge = {
     },
   },
   library: {
-    getSnapshot: () => ipcRenderer.invoke("library:get-snapshot"),
+    getSnapshot: (known?: number) => ipcRenderer.invoke("library:get-snapshot", known),
     addFolder: () => ipcRenderer.invoke("library:add-folder"),
     chooseFolder: () => ipcRenderer.invoke("library:choose-folder"),
     rescan: (folderId?: string) => ipcRenderer.invoke("library:rescan", folderId),

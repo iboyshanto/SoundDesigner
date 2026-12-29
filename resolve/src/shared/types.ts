@@ -1,4 +1,6 @@
+import type { AiAppId, AiPlanRequest, AiProviderId, AiSettings, AiStatus, CreatedSound, EarsStatus, FoundPart } from "../../../src/js/platform/aiSettings";
 import { version } from "../../../package.json";
+import type { SfxItemState, SfxKind, SfxMarker, SfxNewItem, SfxPass, SfxPlacedItem } from "../../../src/shared/sfx";
 
 export const PLUGIN_ID = "com.sound.designer.resolve";
 export const PLUGIN_VERSION = version;
@@ -49,7 +51,6 @@ export type InsertedAudio = {
   target: "timeline-track" | "fairlight-selected-track";
 };
 
-export type ResolveSfxKind = "click" | "slide" | "whoosh";
 export type ResolveSfxScope = "playhead" | "timeline" | "markers";
 export type ResolveSfxDensity = "sparse" | "balanced" | "detailed";
 
@@ -58,7 +59,7 @@ export type ResolveSfxMoment = {
   time: number;
   duration: number;
   intensity: number;
-  type: ResolveSfxKind;
+  type: SfxKind;
   source: string;
   reason: string;
 };
@@ -84,7 +85,15 @@ export type ResolveSfxPlacementRequest = {
   placements: ResolveSfxPlacement[];
 };
 
-export type ResolveSfxPlacementResult = { placed: number };
+/** `warning` is set when the batch stopped early; the placed items are still reported so they can be undone. */
+export type ResolveSfxPlacementResult = { placed: number; items: SfxNewItem[]; warning?: string };
+
+export type ResolveSfxMarkersRequest = { timelineId: string; markers?: SfxMarker[] };
+export type ResolveSfxRemovalRequest = { timelineId: string; items: SfxPlacedItem[] };
+/** Resolve cannot move a clip or set its level from a script, so a change is a removal and a new placement. */
+export type ResolveSfxChangeRequest = { timelineId: string; items: (SfxPlacedItem & { start: number; remove: boolean })[] };
+export type ResolveSfxChangeResult = { items: { state: SfxItemState; start: number }[] };
+export type SfxPassChange = { add?: SfxPass; remove?: string };
 
 export type NativeDragResult = {
   started: true;
@@ -216,6 +225,8 @@ export type PortablePreferences = {
   normalization: "preserve" | "peak-minus-one" | "manual";
   normalizationTargetDb: number;
   freesoundLicenseFilter: "commercial" | "cc0" | "all";
+  sfxLevels?: Record<string, number>;
+  ai?: AiSettings;
 };
 
 export type PortableLibraryMetadata = {
@@ -270,9 +281,11 @@ export interface SoundDesignerBridge {
     getInfo(): Promise<BridgeResult<StorageInfo>>;
     getPreferences(): Promise<BridgeResult<PortablePreferences | null>>;
     savePreferences(value: PortablePreferences, base?: PortablePreferences | null): Promise<BridgeResult<{ saved: true }>>;
-    getLibraryMetadata(): Promise<BridgeResult<PortableLibraryMetadata | null>>;
+    getLibraryMetadata(): Promise<BridgeResult<string | null>>;
     saveLibraryMetadata(value: PortableLibraryMetadata, base?: PortableLibraryMetadata | null): Promise<BridgeResult<{ saved: true }>>;
     changeLocation(): Promise<BridgeResult<StorageInfo | null>>;
+    getSfxPasses(projectId: string): Promise<BridgeResult<SfxPass[]>>;
+    updateSfxPasses(projectId: string, change: SfxPassChange): Promise<BridgeResult<{ saved: true }>>;
   };
   resolve: {
     getContext(): Promise<BridgeResult<ResolveContext>>;
@@ -281,6 +294,21 @@ export interface SoundDesignerBridge {
     insertAudio(request: InsertAudioRequest): Promise<BridgeResult<InsertedAudio>>;
     analyzeSfx(scope: ResolveSfxScope, density: ResolveSfxDensity): Promise<BridgeResult<ResolveSfxAnalysis>>;
     placeSfx(request: ResolveSfxPlacementRequest): Promise<BridgeResult<ResolveSfxPlacementResult>>;
+    sfxMarkers(request: ResolveSfxMarkersRequest): Promise<BridgeResult<{ keys: number[] }>>;
+    removeSfx(request: ResolveSfxRemovalRequest): Promise<BridgeResult<{ removed: number }>>;
+    changeSfx(request: ResolveSfxChangeRequest): Promise<BridgeResult<ResolveSfxChangeResult>>;
+  };
+  ai: {
+    status(customPaths?: Partial<Record<AiAppId, string>>): Promise<BridgeResult<AiStatus>>;
+    saveKey(provider: AiProviderId, value: string): Promise<BridgeResult<{ saved: true }>>;
+    plan(request: AiPlanRequest): Promise<BridgeResult<unknown>>;
+    cancel(operationId: string): Promise<BridgeResult<{ cancelled: boolean }>>;
+  };
+  ears: {
+    status(path: string): Promise<BridgeResult<EarsStatus>>;
+    rank(path: string, query: string, files: string[]): Promise<BridgeResult<Record<string, number | null>>>;
+    find(path: string, query: string, file: string): Promise<BridgeResult<FoundPart | null>>;
+    create(path: string, want: string): Promise<BridgeResult<CreatedSound>>;
   };
   audio: {
     startDrag(request: ImportAudioRequest): Promise<BridgeResult<NativeDragResult>>;
@@ -299,7 +327,7 @@ export interface SoundDesignerBridge {
     onDownloadProgress(listener: (progress: RemoteAudioProgress) => void): () => void;
   };
   library: {
-    getSnapshot(): Promise<BridgeResult<LibrarySnapshot>>;
+    getSnapshot(known?: number): Promise<BridgeResult<LibrarySnapshot | null>>;
     addFolder(): Promise<BridgeResult<LibrarySnapshot | null>>;
     chooseFolder(): Promise<BridgeResult<string | null>>;
     rescan(folderId?: string): Promise<BridgeResult<LibrarySnapshot>>;

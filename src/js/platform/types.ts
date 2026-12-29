@@ -1,5 +1,6 @@
 import type { HostApp, HostProjectContext, HostResult, InsertAudioRequest, LabelColor, LibraryFolder, SoundFile } from "../main/types";
-import type { SfxAnalysis, SfxDensity, SfxPlacement, SfxPlacementResult, SfxScope } from "../main/sfxAssistant";
+import type { SfxAnalysis, SfxChangeResult, SfxDensity, SfxItemChange, SfxMarker, SfxMarkerResult, SfxPass, SfxPlacement, SfxPlacementResult, SfxRemovalResult, SfxScope } from "../main/sfxAssistant";
+import type { AiAppId, AiPlanRequest, AiProviderId, AiSettings, AiStatus, CreatedSound, EarsStatus, FoundPart } from "./aiSettings";
 
 export type PlatformMode = "adobe" | "resolve" | "browser";
 
@@ -43,7 +44,11 @@ export type PlatformPortablePreferences = {
   normalization: "preserve" | "peak-minus-one" | "manual";
   normalizationTargetDb: number;
   freesoundLicenseFilter: "commercial" | "cc0" | "all";
+  sfxLevels?: Record<string, number>;
+  ai?: AiSettings;
 };
+
+export type SfxPassChange = { add?: SfxPass; remove?: string };
 
 export type AfterEffectsAudioDragState = {
   ok: boolean;
@@ -73,15 +78,20 @@ export interface SoundDesignerPlatform {
     getPreferences(): Promise<PlatformResult<PlatformPortablePreferences | null>>;
     // base: the value last read; fields unchanged from it keep the stored (possibly newer) value.
     savePreferences(value: PlatformPortablePreferences, base?: PlatformPortablePreferences | null): Promise<PlatformResult<{ saved: true }>>;
-    getLibraryMetadata(): Promise<PlatformResult<unknown | null>>;
+    /** JSON text, so an unchanged document is recognized without parsing it. */
+    getLibraryMetadata(): Promise<PlatformResult<string | null>>;
     saveLibraryMetadata(value: unknown, base?: unknown): Promise<PlatformResult<{ saved: true }>>;
     changeLocation(): Promise<PlatformResult<PlatformStorageInfo | null>>;
     setAudioStorageMode?(mode: AudioStorageMode): Promise<PlatformResult<PlatformStorageInfo>>;
     getProjectRoot(project: HostProjectContext): Promise<PlatformResult<string>>;
+    // Oldest first. `projectPath` is the one from project.getContext().
+    getSfxPasses(projectPath: string): Promise<PlatformResult<SfxPass[]>>;
+    updateSfxPasses(projectPath: string, change: SfxPassChange): Promise<PlatformResult<{ saved: true }>>;
   };
   library: {
     onScanProgress?(listener: (progress: { files: number; folders: number; currentPath: string }) => void): () => void;
-    getSnapshot(): Promise<PlatformResult<PlatformLibrarySnapshot>>;
+    /** Null when nothing changed since the snapshot with this `updatedAt`. */
+    getSnapshot(known?: number): Promise<PlatformResult<PlatformLibrarySnapshot | null>>;
     addFolder(): Promise<PlatformResult<PlatformLibrarySnapshot | null>>;
     chooseFolder(): Promise<PlatformResult<string | null>>;
     rescan(folderId?: string): Promise<PlatformResult<PlatformLibrarySnapshot>>;
@@ -121,6 +131,25 @@ export interface SoundDesignerPlatform {
   };
   sfx: {
     analyze(scope: SfxScope, density: SfxDensity): Promise<SfxAnalysis>;
-    place(compositionId: number, placements: SfxPlacement[]): Promise<SfxPlacementResult>;
+    place(compositionId: number | string, placements: SfxPlacement[]): Promise<SfxPlacementResult>;
+    // Replaces the plan markers, or only reads them without `markers`; returns the keys still on the timeline.
+    markers(compositionId: number | string, markers?: SfxMarker[]): Promise<SfxMarkerResult>;
+    remove(pass: SfxPass): Promise<SfxRemovalResult>;
+    // Changes or looks up placed sounds; what the editor changed by hand is reported and left alone.
+    change(compositionId: number | string, items: SfxItemChange[]): Promise<SfxChangeResult>;
+  };
+  ai: {
+    status(customPaths?: Partial<Record<AiAppId, string>>): Promise<PlatformResult<AiStatus>>;
+    // Write-only: the panel can replace or remove a key, never read it back.
+    saveKey(provider: AiProviderId, value: string): Promise<PlatformResult<{ saved: true }>>;
+    plan(request: AiPlanRequest): Promise<PlatformResult<unknown>>;
+    cancel(operationId: string): Promise<PlatformResult<{ cancelled: boolean }>>;
+  };
+  // The user's own earshot. `path` is where it is installed, or empty to look for it.
+  ears: {
+    status(path: string): Promise<PlatformResult<EarsStatus>>;
+    rank(path: string, query: string, files: string[]): Promise<PlatformResult<Record<string, number | null>>>;
+    find(path: string, query: string, file: string): Promise<PlatformResult<FoundPart | null>>;
+    create(path: string, want: string): Promise<PlatformResult<CreatedSound>>;
   };
 }

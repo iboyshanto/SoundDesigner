@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, writeFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { distributionXml, componentScript, writeMacInstallerResources } from "./macos-installer.mjs";
+import { addEarshotScript, distributionXml, componentScript, earshotPostinstall, writeMacInstallerResources } from "./macos-installer.mjs";
 
 if (process.platform !== "darwin") throw new Error("The macOS PKG must be built and tested on macOS.");
 const root = path.resolve(import.meta.dirname, "..");
@@ -56,6 +56,13 @@ for (const target of ["adobe", "resolve"]) {
   // --nopayload receipts contain no relocatable bundles; destinations are fixed.
   run("/usr/bin/pkgbuild", ["--nopayload", "--scripts", scripts, "--identifier", target === "adobe" ? "com.rksound.designer.pkg.adobe" : "com.sound.designer.pkg.resolve", "--version", version, path.join(work, `${target}.pkg`)]);
 }
+const earshotScripts = path.join(work, "earshot");
+await mkdir(earshotScripts);
+for (const [name, script] of [["postinstall", earshotPostinstall], ["add-earshot", addEarshotScript]]) {
+  await writeFile(path.join(earshotScripts, name), script);
+  await chmod(path.join(earshotScripts, name), 0o755);
+}
+run("/usr/bin/pkgbuild", ["--nopayload", "--scripts", earshotScripts, "--identifier", "com.sound.designer.pkg.earshot", "--version", version, path.join(work, "earshot.pkg")]);
 await writeFile(path.join(work, "Distribution.xml"), distributionXml(version));
 const args = ["--distribution", path.join(work, "Distribution.xml"), "--package-path", work, "--resources", resources];
 if (!candidate) {

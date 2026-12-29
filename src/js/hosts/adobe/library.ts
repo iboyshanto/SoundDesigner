@@ -1,7 +1,7 @@
 import { path } from "../../lib/cep/node";
 import { nativePathKey } from "../../platform/nativePaths";
 import { chooseLibraryFolder, loadLibraryPaths, nextAccent, scanFolder } from "../../main/library";
-import type { LabelColor, LibraryFolder, LibraryTreeNode, SoundFile } from "../../main/types";
+import type { LabelColor, LibraryFolder, LibraryTreeNode, ScanProgress, SoundFile } from "../../main/types";
 import type { PlatformLibrarySnapshot } from "../../platform/types";
 import type { AdobeStorageService } from "./storage";
 
@@ -43,20 +43,24 @@ const findNode = (nodes: LibraryTreeNode[], id: string): LibraryTreeNode | null 
 
 export class AdobeLibraryService {
   private document = emptyDocument();
-  private baseline = "null";
+  // The stored text this document was read from or saved as. Empty: read it again.
+  private baseline = "";
   private operations: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly storage: AdobeStorageService) {}
+  constructor(private readonly storage: AdobeStorageService, private readonly onProgress: (progress: ScanProgress) => void = () => {}) {}
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const pending = this.operations.then(operation);
-    this.operations = pending.catch(() => {});
+    // A failed operation may have changed the document halfway.
+    this.operations = pending.catch(() => { this.baseline = ""; });
     return pending;
   }
 
   private async load(): Promise<void> {
-    const parsed = await this.storage.getLibrary<Partial<LibraryDocument>>();
-    this.baseline = JSON.stringify(parsed ?? null);
+    const text = await this.storage.getLibraryText();
+    if (text === this.baseline && text !== "null") return;
+    const parsed = JSON.parse(text) as Partial<LibraryDocument> | null;
+    this.baseline = text;
     if (parsed && (parsed.version !== 1 || !parsed.snapshot)) throw new Error("The SoundDesigner library index is invalid. Restore a valid backup before changing it.");
     if (parsed?.version === 1 && parsed.snapshot) {
       this.document = {
@@ -112,13 +116,11 @@ export class AdobeLibraryService {
   }
 
   private async save(): Promise<void> {
-    const serialized = JSON.stringify(this.document);
-    await this.storage.saveLibrary(this.document, this.baseline);
-    this.baseline = serialized;
+    this.baseline = await this.storage.saveLibrary(this.document, this.baseline);
   }
 
   private async replaceFolder(folderPath: string, accentIndex: number): Promise<void> {
-    const scanned = await scanFolder(folderPath, nextAccent(accentIndex));
+    const scanned = await scanFolder(folderPath, nextAccent(accentIndex), this.onProgress);
     if (scanned.diagnostics.unreadableDirectories) throw new Error("A library folder could not be read. The previous index has been preserved; check the disk and folder permissions before rescanning.");
     this.hydrate(scanned.folder, scanned.sounds);
     const existing = this.document.snapshot.folders.find((folder) => nativeKey(folder.path) === nativeKey(folderPath));
@@ -134,10 +136,11 @@ export class AdobeLibraryService {
     this.document.snapshot.updatedAt = Date.now();
   }
 
-  async getSnapshot(): Promise<PlatformLibrarySnapshot> {
+  /** Null when nothing changed since the snapshot with this `updatedAt`. */
+  async getSnapshot(known?: number): Promise<PlatformLibrarySnapshot | null> {
     return this.exclusive(async () => {
       await this.load();
-      return this.snapshot();
+      return known && known === this.document.snapshot.updatedAt ? null : this.snapshot();
     });
   }
 

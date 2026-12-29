@@ -30,8 +30,14 @@ internal static class InstallerTests
         }
         bytes.Position = 0; return bytes;
     }
-    public static void Main()
+    public static void Main(string[] args)
     {
+        // Downloads for real, into the given folder: tests.exe --earshot C:\scratch
+        if (args.Length == 2 && args[0] == "--earshot") {
+            EarshotSetup.Install(args[1], (percent, message) => Console.WriteLine(percent + "% " + message), () => false);
+            Assert(EarshotSetup.FindIn(new[] { Path.Combine(args[1], ".local", "bin") }) != null, "earshot is missing after its installation");
+            return;
+        }
         var mainSource = File.ReadAllText(Path.Combine(Directory.GetCurrentDirectory(), "resolve", "src", "main", "main.ts"));
         var iconBase64 = System.Text.RegularExpressions.Regex.Match(mainSource, "const WINDOW_ICON = nativeImage.createFromDataURL\\(\"data:image/png;base64,([^\"]+)\"\\)").Groups[1].Value;
         using (var bytes = new MemoryStream(Convert.FromBase64String(iconBase64)))
@@ -75,6 +81,19 @@ internal static class InstallerTests
             Assert(File.Exists(Path.Combine(resolve, "ui", "index.html")), "Resolve installation failed");
             Assert(File.Exists(Path.Combine(adobe, "CSXS", "manifest.xml")), "Both targets did not remain installed");
             Assert(File.ReadAllText(Path.Combine(portable, "sounddesigner.json")) == "user settings and media stay here", "Portable data changed during install/upgrade/rollback");
+            var tools = Path.Combine(root, "tools"); Directory.CreateDirectory(tools);
+            Assert(EarshotSetup.FindIn(new[] { "", "bad|<path", tools }) == null, "earshot found where there is none");
+            File.WriteAllText(Path.Combine(tools, "earshot.cmd"), "");
+            Assert(EarshotSetup.FindIn(new[] { "", "bad|<path", "\"" + tools + "\"" }) == Path.Combine(tools, "earshot.cmd"), "Installed earshot was not found");
+            Reject(() => EarshotSetup.CheckHash(Path.Combine(tools, "earshot.cmd"), new string('0', 64)));
+            EarshotSetup.CheckHash(Path.Combine(tools, "earshot.cmd"), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+            EarshotSetup.Run("cmd.exe", "/c exit 0", tools, tools, () => false);
+            try { EarshotSetup.Run("cmd.exe", "/c echo no network 1>&2 & exit 3", tools, tools, () => false); Assert(false, "A failed step passed"); }
+            catch (InvalidOperationException error) { Assert(error.Message.StartsWith("no network Details: "), "The reason of a failed step was lost"); }
+            Assert(EarshotSetup.Reason(new[] { "error: Failed to download `torch`", "Caused by: connection closed", "hint: torch was included" }) == "Caused by: connection closed", "A hint hid the reason");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try { EarshotSetup.Run("cmd.exe", "/c ping -n 30 127.0.0.1", tools, tools, () => watch.ElapsedMilliseconds > 500); Assert(false, "Skip was ignored"); }
+            catch (OperationCanceledException) { Assert(watch.ElapsedMilliseconds < 10000, "Skip must stop at once"); }
             Console.WriteLine("Windows installer transaction regressions passed (scratch directories only).");
         } finally { Directory.Delete(root, true); }
     }

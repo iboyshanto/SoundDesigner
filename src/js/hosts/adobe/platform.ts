@@ -1,9 +1,11 @@
 import { csi, evalTS, initBolt, openLinkInBrowser } from "../../lib/utils/bolt";
 import { fs, path } from "../../lib/cep/node";
 import { FreesoundCredentialStore } from "../../platform/credentials";
+import { AiService, type AiNode } from "../../platform/ai";
+import { EarsService } from "../../platform/ears";
 import { chooseLibraryFolder } from "../../main/library";
-import type { HostApp, HostProjectContext, HostResult, InsertAudioRequest } from "../../main/types";
-import type { SfxAnalysis, SfxDensity, SfxPlacement, SfxPlacementResult, SfxScope } from "../../main/sfxAssistant";
+import type { HostApp, HostProjectContext, HostResult, InsertAudioRequest, ScanProgress } from "../../main/types";
+import type { SfxAnalysis, SfxChangeResult, SfxDensity, SfxItemChange, SfxMarker, SfxMarkerResult, SfxPass, SfxPlacement, SfxPlacementResult, SfxRemovalResult, SfxScope } from "../../main/sfxAssistant";
 import type { AfterEffectsAudioDragState, PlatformResult, SoundDesignerPlatform } from "../../platform/types";
 import { AdobeLibraryService } from "./library";
 import { AdobeStorageService } from "./storage";
@@ -65,21 +67,53 @@ const getDragState = async (request: InsertAudioRequest): Promise<AfterEffectsAu
   }
 };
 
+const sfxHost = () => ["aftereffects", "premiere"].includes(detectAdobeHost());
+const SFX_UNAVAILABLE = "SFX Assistant requires After Effects or Premiere Pro.";
+
 const analyzeSfx = async (scope: SfxScope, density: SfxDensity): Promise<SfxAnalysis> => {
-  if (detectAdobeHost() !== "aftereffects") return { ok: false, message: "SFX Assistant currently requires After Effects.", compositionId: 0, compositionName: "", frameDuration: 0, analyzedLayers: 0, moments: [] };
+  const failed = (message: string): SfxAnalysis => ({ ok: false, message, compositionId: 0, compositionName: "", frameDuration: 0, analyzedLayers: 0, moments: [] });
+  if (!sfxHost()) return failed(SFX_UNAVAILABLE);
   try {
     return await evalTS("analyzeSfxMoments", { scope, density }) as SfxAnalysis;
   } catch (error) {
-    return { ok: false, message: errorMessage(error, "SFX analysis failed."), compositionId: 0, compositionName: "", frameDuration: 0, analyzedLayers: 0, moments: [] };
+    return failed(errorMessage(error, "SFX analysis failed."));
   }
 };
 
-const placeSfx = async (compositionId: number, placements: SfxPlacement[]): Promise<SfxPlacementResult> => {
-  if (detectAdobeHost() !== "aftereffects") return { ok: false, message: "SFX Assistant currently requires After Effects.", placed: 0 };
+// Each Adobe host uses its own ID type for the composition or sequence, passed back exactly as it was given.
+const placeSfx = async (compositionId: number | string, placements: SfxPlacement[]): Promise<SfxPlacementResult> => {
+  if (!sfxHost()) return { ok: false, message: SFX_UNAVAILABLE, placed: 0, items: [] };
   try {
-    return await evalTS("placeSfxMoments", { compositionId, placements }) as SfxPlacementResult;
+    return await evalTS("placeSfxMoments", { compositionId: compositionId as never, placements }) as SfxPlacementResult;
   } catch (error) {
-    return { ok: false, message: errorMessage(error, "SFX placement failed."), placed: 0 };
+    return { ok: false, message: errorMessage(error, "SFX placement failed."), placed: 0, items: [] };
+  }
+};
+
+const sfxMarkers = async (compositionId: number | string, markers?: SfxMarker[]): Promise<SfxMarkerResult> => {
+  if (!sfxHost()) return { ok: false, message: SFX_UNAVAILABLE, keys: [] };
+  try {
+    return await evalTS("sfxMarkers", { compositionId: compositionId as never, markers }) as SfxMarkerResult;
+  } catch (error) {
+    return { ok: false, message: errorMessage(error, "The plan markers could not be changed."), keys: [] };
+  }
+};
+
+const removeSfx = async (pass: SfxPass): Promise<SfxRemovalResult> => {
+  if (!sfxHost()) return { ok: false, message: SFX_UNAVAILABLE, removed: 0 };
+  try {
+    return await evalTS("removeSfxItems", { compositionId: pass.compositionId, items: pass.items }) as SfxRemovalResult;
+  } catch (error) {
+    return { ok: false, message: errorMessage(error, "The SFX could not be removed."), removed: 0 };
+  }
+};
+
+const changeSfx = async (compositionId: number | string, items: SfxItemChange[]): Promise<SfxChangeResult> => {
+  if (!sfxHost()) return { ok: false, message: SFX_UNAVAILABLE, items: [] };
+  try {
+    return await evalTS("changeSfxItems", { compositionId: compositionId as never, items }) as SfxChangeResult;
+  } catch (error) {
+    return { ok: false, message: errorMessage(error, "The placed SFX could not be changed."), items: [] };
   }
 };
 
@@ -90,17 +124,32 @@ export const createAdobePlatform = (): SoundDesignerPlatform => {
     path.join(csi.getSystemPath("userData"), "SoundDesigner"),
     path.join(csi.getSystemPath("myDocuments"), "SoundDesigner"),
   );
-  const library = storage ? new AdobeLibraryService(storage) : null;
+  let reportScan: (progress: ScanProgress) => void = () => {};
+  const library = storage ? new AdobeLibraryService(storage, (progress) => reportScan(progress)) : null;
+  let aiService: AiService | null = null;
+  let earsService: EarsService | null = null;
+  const aiNode = (): AiNode => {
+    if (host === "browser" || !window.cep_node) throw new Error("AI is available inside the installed Adobe panel.");
+    // Load the process module on first use, not while the panel opens.
+    const load = window.cep_node.require;
+    return { childProcess: load("child_process"), fs: load("fs"), https: load("https"), os: load("os"), path: load("path"), process: window.cep_node.process };
+  };
+  const ai = (): AiService => aiService ||= new AiService(aiNode(), path.join(csi.getSystemPath("userData"), "SoundDesigner"));
+  const ears = (): EarsService => {
+    if (!earsService) {
+      const service = earsService = new EarsService(aiNode(), ai());
+      // A reloaded panel would leave the old process and its models in memory.
+      window.addEventListener("pagehide", () => service.stop());
+    }
+    return earsService;
+  };
   const storageResult = async <T>(operation: () => Promise<T>): Promise<PlatformResult<T>> => {
     try { return { ok: true, data: await operation() }; }
     catch (error) { return { ok: false, error: { code: error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "STORAGE_ERROR", message: errorMessage(error, "Storage operation failed.") } }; }
   };
   const readyStorage = async () => {
     if (!storage) throw new Error("Portable storage is available inside the installed Adobe panel.");
-    try { return await storage.initialize(); } catch (error) {
-      if (error && typeof error === "object" && "code" in error && (error as { code: unknown }).code === "STORAGE_NOT_CONFIGURED") throw error;
-      throw error;
-    }
+    return storage.initialize();
   };
   return {
     mode: host === "browser" ? "browser" : "adobe",
@@ -113,7 +162,7 @@ export const createAdobePlatform = (): SoundDesignerPlatform => {
       nativeDrag: host !== "browser",
       nativeCloud: false,
       nativeUpdates: false,
-      nativeSfxAssistant: host === "aftereffects",
+      nativeSfxAssistant: host === "aftereffects" || host === "premiere",
     },
     initialize: () => initBolt(),
     runtime: {
@@ -141,9 +190,15 @@ export const createAdobePlatform = (): SoundDesignerPlatform => {
       changeLocation: () => storageResult(async () => storage ? storage.changeLocation() : null),
       setAudioStorageMode: (mode) => storageResult(async () => { await readyStorage(); return storage!.setAudioStorageMode(mode); }),
       getProjectRoot: (project) => storageResult(async () => { await readyStorage(); return storage!.getProjectRoot(project); }),
+      getSfxPasses: (projectPath) => storageResult(async () => { await readyStorage(); return storage!.getSfxPasses(projectPath); }),
+      updateSfxPasses: (projectPath, change) => storageResult(async () => { await readyStorage(); await storage!.updateSfxPasses(projectPath, change); return { saved: true as const }; }),
     },
     library: {
-      getSnapshot: () => storageResult(async () => { await readyStorage(); return library!.getSnapshot(); }),
+      onScanProgress: (listener) => {
+        reportScan = listener;
+        return () => { reportScan = () => {}; };
+      },
+      getSnapshot: (known) => storageResult(async () => { await readyStorage(); return library!.getSnapshot(known); }),
       addFolder: () => storageResult(async () => { await readyStorage(); return library!.addFolder(); }),
       chooseFolder: () => storageResult(async () => { await readyStorage(); return chooseLibraryFolder(); }),
       rescan: (folderId) => storageResult(async () => { await readyStorage(); return library!.rescan(folderId); }),
@@ -159,6 +214,18 @@ export const createAdobePlatform = (): SoundDesignerPlatform => {
     handoff: { insertAudio, organizeAudio, getAfterEffectsDragState: getDragState },
     cloud: { searchFreesound: () => unsupported("Freesound search"), readFreesoundPreview: () => unsupported("Freesound preview"), downloadFreesound: () => unsupported("Freesound download"), cancel: () => unsupported("Cloud cancellation"), search: () => unsupported("Cloud search"), readPreview: () => unsupported("Cloud preview"), download: () => unsupported("Cloud download") },
     updates: { getLatestRelease: () => unsupported("Native updates") },
-    sfx: { analyze: analyzeSfx, place: placeSfx },
+    sfx: { analyze: analyzeSfx, place: placeSfx, markers: sfxMarkers, remove: removeSfx, change: changeSfx },
+    ai: {
+      status: (customPaths) => storageResult(() => ai().status(customPaths)),
+      saveKey: (provider, value) => storageResult(async () => { await ai().saveKey(provider, value); return { saved: true as const }; }),
+      plan: (request) => storageResult(() => ai().plan(request)),
+      cancel: (operationId) => storageResult(async () => ({ cancelled: ai().cancel(operationId) })),
+    },
+    ears: {
+      status: (location) => storageResult(() => ears().status(location)),
+      rank: (location, query, files) => storageResult(() => ears().rank(location, query, files)),
+      find: (location, query, file) => storageResult(() => ears().find(location, query, file)),
+      create: (location, want) => storageResult(() => ears().create(location, want)),
+    },
   };
 };

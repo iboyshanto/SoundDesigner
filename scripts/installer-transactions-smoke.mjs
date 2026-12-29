@@ -2,7 +2,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { componentScript, writeMacInstallerResources } from "./macos-installer.mjs";
+import { addEarshotScript, componentScript, earshotPostinstall, writeMacInstallerResources } from "./macos-installer.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const run = (command, args, input) => {
@@ -22,6 +22,7 @@ if (process.platform === "win32") {
 const bash = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
 if (existsSync(bash)) {
   for (const target of ["adobe", "resolve"]) for (const phase of ["preinstall", "postinstall"]) run(bash, ["-n"], componentScript(target, phase));
+  for (const script of [earshotPostinstall, addEarshotScript]) run(bash, ["-n"], script);
   console.log("Mac package scripts pass Bash syntax checks (not native installation evidence).");
 } else console.log("Bash syntax check unavailable; Mac package scripts still require native verification.");
 

@@ -1,5 +1,5 @@
 import type { HostApp, HostProjectContext, HostResult, InsertAudioRequest } from "./types";
-import type { SfxAnalysis, SfxDensity, SfxPlacement, SfxPlacementResult, SfxScope } from "./sfxAssistant";
+import type { SfxAnalysis, SfxChangeResult, SfxDensity, SfxItemChange, SfxMarker, SfxMarkerResult, SfxPass, SfxPlacement, SfxPlacementResult, SfxRemovalResult, SfxScope } from "./sfxAssistant";
 import { platform } from "../platform/client";
 import type { AfterEffectsAudioDragState } from "../platform/types";
 
@@ -17,4 +17,10 @@ export const getAfterEffectsAudioDragState = (request: InsertAudioRequest): Prom
 
 export const analyzeAfterEffectsSfx = (scope: SfxScope, density: SfxDensity): Promise<SfxAnalysis> => platform().sfx.analyze(scope, density);
 
-export const placeAfterEffectsSfx = (compositionId: number, placements: SfxPlacement[]): Promise<SfxPlacementResult> => platform().sfx.place(compositionId, placements);
+export const placeAfterEffectsSfx = (compositionId: number | string, placements: SfxPlacement[]): Promise<SfxPlacementResult> => platform().sfx.place(compositionId, placements);
+
+export const syncSfxMarkers = (compositionId: number | string, markers?: SfxMarker[]): Promise<SfxMarkerResult> => platform().sfx.markers(compositionId, markers);
+
+export const removeSfxPass = (pass: SfxPass): Promise<SfxRemovalResult> => platform().sfx.remove(pass);
+
+export const changeSfxItems = (compositionId: number | string, items: SfxItemChange[]): Promise<SfxChangeResult> => platform().sfx.change(compositionId, items);

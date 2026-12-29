@@ -177,10 +177,11 @@ export const loadPortableLibraryMetadata = async () => {
   const revision = metadataRevision;
   const result = await platform().storage.getLibraryMetadata();
   if (!result.ok || metadataDirty || revision !== metadataRevision) return false;
-  const signature = JSON.stringify(result.data);
+  const signature = result.data ?? "";
   if (signature === portableMetadataSignature && !legacyDocument) return false;
-  if (result.data) {
-    const portable = sanitizeDocument(result.data);
+  const stored = result.data ? JSON.parse(result.data) as Partial<MetadataDocument> | null : null;
+  if (stored) {
+    const portable = sanitizeDocument(stored);
     if (legacyDocument) {
       portable.sounds = { ...legacyDocument.sounds, ...portable.sounds };
       portable.folders = { ...legacyDocument.folders, ...portable.folders };
@@ -191,12 +192,12 @@ export const loadPortableLibraryMetadata = async () => {
       portable.sounds[key] = { ...portable.sounds[key], waveform: entry.waveform, waveformFingerprint: entry.waveformFingerprint, duration: entry.duration };
     }
     documentCache = portable;
-    portableBase = result.data;
+    portableBase = stored;
   }
-  const rawSounds = (result.data as Partial<MetadataDocument> | null)?.sounds || {};
-  if (!result.data || legacyDocument || Object.keys(rawSounds).some(key => /^(scorpion|freesound):/.test(key))) {
+  const rawSounds = stored?.sounds || {};
+  if (!stored || legacyDocument || Object.keys(rawSounds).some(key => /^(scorpion|freesound):/.test(key))) {
     const snapshot = JSON.parse(JSON.stringify(documentCache!));
-    const saved = await platform().storage.saveLibraryMetadata(snapshot, result.data ?? undefined);
+    const saved = await platform().storage.saveLibraryMetadata(snapshot, stored ?? undefined);
     if (!saved.ok) return false;
     portableBase = snapshot;
     if (legacyDocument) {
@@ -210,12 +211,21 @@ export const loadPortableLibraryMetadata = async () => {
   return true;
 };
 
-const scheduleSave = () => {
+const EDIT_SAVE_MS = 700;
+// Each save rewrites the whole document. Waveforms arrive about once per second and can be made again, so they are saved in groups.
+const WAVEFORM_SAVE_MS = 15_000;
+let saveDue = 0;
+
+const scheduleSave = (delay = EDIT_SAVE_MS) => {
   portableMetadataSignature = undefined;
   metadataDirty = true;
   metadataRevision += 1;
+  const due = Date.now() + delay;
+  // A later waveform must not push back the save of an edit that is already waiting.
+  if (saveTimer && saveDue <= due && delay > EDIT_SAVE_MS) return;
   if (saveTimer) window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(flushLibraryMetadata, 700);
+  saveDue = due;
+  saveTimer = window.setTimeout(flushLibraryMetadata, delay);
 };
 
 const hydrateNode = (node: LibraryTreeNode): LibraryTreeNode => {
@@ -280,7 +290,7 @@ export const saveSoundMetadata = (
     else delete current.duration;
   }
   cache.sounds[key] = current;
-  scheduleSave();
+  scheduleSave(Object.keys(patch).every((field) => field === "waveform" || field === "duration") ? WAVEFORM_SAVE_MS : EDIT_SAVE_MS);
 };
 
 export const saveFolderMetadata = (

@@ -148,8 +148,8 @@ Local library + Freesound
 
 Public Adobe-only installers remain at [GitHub Releases](https://github.com/iboyshanto/SoundDesigner/releases/latest). The following unified installers are candidate filenames, not published downloads:
 
-- **Windows unified candidate:** run `SoundDesigner-vX.Y.Z-Windows-Setup.exe`, select Adobe, Resolve Studio, or both, then approve elevation. Selections survive elevation; updates are independent per target.
-- **macOS unified candidate:** open `SoundDesigner-vX.Y.Z-macOS.pkg` with native Installer and click **Customize** to select Adobe, Resolve Studio, or both. At least one target is required. Destinations are fixed under `/Library/Application Support`.
+- **Windows unified candidate:** run `SoundDesigner-vX.Y.Z-Windows-Setup.exe`, select Adobe, Resolve Studio, or both, then approve elevation. Selections survive elevation; updates are independent per target. The optional earshot listening add-on is ticked too: setup skips it when it is already installed, and otherwise downloads it (about 1.5 GB) into your own user folder after SoundDesigner is installed. That download can be skipped.
+- **macOS unified candidate:** open `SoundDesigner-vX.Y.Z-macOS.pkg` with native Installer and click **Customize** to select Adobe, Resolve Studio, or both. At least one target is required. On Apple silicon Macs, earshot is offered as well and downloads in the background after setup. Destinations are fixed under `/Library/Application Support`.
 
 These unified installers are unreleased and native certification is incomplete. Existing public Adobe-only releases may still provide a DMG; follow their release-specific instructions. Portable data is not installed, migrated, or removed by setup. Choose its folder inside the extension on first launch or in Settings.
 
@@ -159,7 +159,7 @@ For the Resolve candidate, restart **Resolve Studio** and open **Workspace → W
 
 ### Installer screenshots
 
-![Current Windows setup, both applications selected](docs/windows-installer.png)
+![Current Windows setup, everything selected](docs/windows-installer.png)
 
 This capture renders the current Windows Forms source without installing software. It does not certify elevation, DPI, accessibility or native payload operation. Native macOS Customize/receipt screenshots are **BLOCKED** until a Mac candidate is built and tested; no simulated Mac screenshot is presented as evidence.
 

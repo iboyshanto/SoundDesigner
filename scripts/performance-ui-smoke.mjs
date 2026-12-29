@@ -187,7 +187,7 @@ try {
       const storage = {
         getInfo: async () => { backgroundStarted("storage"); return ok({ root: "C:/SoundDesigner", manifestPath: "C:/Data/sounddesigner.json", audioStorageMode: mode === "adobe" ? "project" : "central" }); },
         getPreferences: async () => { await startupReady; if (window.__performanceRejectPreferences) { window.__performanceRejectPreferences = false; throw new Error("Fixture settings temporarily unavailable"); } return ok({ ...preferences, ...(slowStartup ? { normalizationTargetDb: -6 } : {}) }); }, savePreferences: async value => { window.__performanceStats.preferencesWrites++; window.__performanceStats.savedPreferences = structuredClone(value); return ok({ saved: true }); },
-        getLibraryMetadata: async () => { await startupReady; return ok(structuredClone(metadata)); },
+        getLibraryMetadata: async () => { await startupReady; return ok(JSON.stringify(metadata)); },
         saveLibraryMetadata: async value => { window.__performanceStats.metadataWrites++; Object.assign(metadata, structuredClone(value)); return ok({ saved: true }); },
         getFreesoundApiKey: async () => ok(""), saveFreesoundApiKey: async () => ok({ saved: true }),
       };

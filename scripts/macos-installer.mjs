@@ -141,15 +141,18 @@ export const distributionXml = version => {
  <welcome file="welcome.rtfd" uti="com.apple.flat-rtfd"/>
  <conclusion file="conclusion.rtfd" uti="com.apple.flat-rtfd"/>
  <volume-check script="checkChoices()"/>
- <choices-outline><line choice="adobe"/><line choice="resolve"/></choices-outline>
+ <choices-outline><line choice="adobe"/><line choice="resolve"/><line choice="earshot"/></choices-outline>
  <choice id="adobe" title="Adobe Premiere Pro / After Effects" description="${destinations.adobe}" selected="initialSelection('adobe')"><pkg-ref id="com.rksound.designer.pkg.adobe"/></choice>
  <choice id="resolve" title="DaVinci Resolve Studio" description="${destinations.resolve}" selected="initialSelection('resolve')"><pkg-ref id="com.sound.designer.pkg.resolve"/></choice>
+ <choice id="earshot" title="earshot listening add-on" description="Judges and creates sounds. Downloads about 1.5 GB in the background after setup, and is skipped if it is already installed. Needs an Apple silicon Mac." start_selected="appleSilicon()" start_enabled="appleSilicon()"><pkg-ref id="com.sound.designer.pkg.earshot"/></choice>
+ <pkg-ref id="com.sound.designer.pkg.earshot" version="${version}" auth="Root">earshot.pkg</pkg-ref>
  <pkg-ref id="com.rksound.designer.pkg.adobe" version="${version}" auth="Root">adobe.pkg</pkg-ref>
  <pkg-ref id="com.sound.designer.pkg.resolve" version="${version}" auth="Root">resolve.pkg</pkg-ref>
  <pkg-ref id="com.rksound.designer.pkg.adobe"><must-close><app id="com.adobe.AfterEffects"/><app id="com.adobe.PremierePro"/></must-close></pkg-ref>
  <pkg-ref id="com.sound.designer.pkg.resolve"><must-close><app id="com.blackmagic-design.DaVinciResolve"/></must-close></pkg-ref>
  <script><![CDATA[
  var initialized = {};
+ function appleSilicon() { try { return Number(system.sysctl('hw.optional.arm64')) === 1; } catch (e) { return false; } }
  function initialSelection(id) {
    if (initialized[id]) return choices[id].selected;
    initialized[id] = true;
@@ -169,6 +172,55 @@ export const distributionXml = version => {
 </installer-gui-script>
 `;
 };
+
+// Pinned like in windows-installer.cs. PyPI's "earshot" is another project, so it comes from its repository.
+const UV = { url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz", sha256: "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1" };
+const EARSHOT = "earshot[listen,mcp] @ https://github.com/Leonxlnx/earshot/archive/7a7f7c5c70d4a763a1eca4b3666af7c77e313f97.zip";
+
+/** The package script, as root: starts the download as the user and lets the installer finish. It never fails the installation. */
+export const earshotPostinstall = `#!/bin/bash
+[ "\${3:-/}" = '/' ] || exit 0
+user="$(/usr/bin/stat -f %Su /dev/console)"
+case "$user" in ''|root|loginwindow|_mbsetupuser) echo 'No user is signed in; earshot was not added.'; exit 0;; esac
+uid="$(/usr/bin/id -u "$user")" || exit 0
+work="$(/usr/bin/mktemp -d /private/tmp/sounddesigner-earshot.XXXXXX)" || exit 0
+/bin/cp "$(/usr/bin/dirname "$0")/add-earshot" "$work/add-earshot" && /usr/sbin/chown -R "$user" "$work" || exit 0
+/bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" -H /usr/bin/nohup /bin/bash "$work/add-earshot" "$work" </dev/null >/dev/null 2>&1 &
+exit 0
+`;
+
+/** Runs as the user: earshot belongs in their own folders. */
+export const addEarshotScript = `#!/bin/bash
+set -euo pipefail
+work="$1"
+case "$work" in /private/tmp/sounddesigner-earshot.*) ;; *) exit 1;; esac
+bin="$HOME/.local/bin"
+log="$HOME/Library/Logs/SoundDesigner-earshot.log"
+/bin/mkdir -p "$HOME/Library/Logs"
+exec >"$log" 2>&1
+notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"SoundDesigner\"" || true; }
+finish() {
+  code=$?
+  trap - EXIT
+  /bin/rm -rf "$work"
+  [ "$code" -eq 0 ] || notify 'earshot could not be added. SoundDesigner works without it. Details are in Library/Logs/SoundDesigner-earshot.log.'
+  exit "$code"
+}
+trap finish EXIT
+for file in "$bin/earshot" /opt/homebrew/bin/earshot /usr/local/bin/earshot; do
+  if [ -x "$file" ]; then echo "earshot is already installed: $file"; exit 0; fi
+done
+notify 'Downloading earshot in the background, about 1.5 GB.'
+/usr/bin/curl -fsSL --retry 3 -o "$work/uv.tar.gz" '${UV.url}'
+echo '${UV.sha256}  '"$work/uv.tar.gz" | /usr/bin/shasum -a 256 -c -
+/usr/bin/tar -xzf "$work/uv.tar.gz" -C "$work" --strip-components 1
+export UV_TOOL_BIN_DIR="$bin" UV_CACHE_DIR="$work/cache" UV_HTTP_TIMEOUT=300
+# A large download can break off; what already arrived is used again.
+retry() { "$@" || "$@" || "$@"; }
+retry "$work/uv" tool install --no-config --managed-python --python 3.12 '${EARSHOT}'
+retry "$bin/earshot" doctor --fetch
+notify 'earshot is ready. Turn on Listen to sounds in the SoundDesigner settings.'
+`;
 
 export const componentScript = (target, phase, runtimeArch = "arm64") => {
   if (!destinations[target] || !["preinstall", "postinstall"].includes(phase) || !["x86_64", "arm64"].includes(runtimeArch)) throw new Error("Invalid package script input");

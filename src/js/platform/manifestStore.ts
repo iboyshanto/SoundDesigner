@@ -1,5 +1,6 @@
 import { isStorageLockOwnerAlive } from "./storageLock";
 import { backupDue, expiredBackups, manifestBackups } from "./storageBackups";
+import { parseSfxPass, type SfxPass } from "../../shared/sfx";
 
 // Shared by the Adobe panel (CEP Node) and the Resolve main process; each passes its own fs/path.
 type Fs = typeof import("fs");
@@ -22,6 +23,7 @@ export const MANIFEST = "sounddesigner.json";
 const LOCK = ".sounddesigner.lock";
 const LOCK_STALE_MS = 30_000;
 const LOCK_ATTEMPTS = 60;
+const MAX_SFX_PASSES = 20;
 const pid = () => typeof process !== "undefined" ? process.pid : 0;
 
 export const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -45,7 +47,9 @@ export const parseManifest = (value: unknown): Manifest => {
   } as Manifest;
 };
 
-const same = (first: unknown, second: unknown) => JSON.stringify(first) === JSON.stringify(second);
+const same = (first: unknown, second: unknown) => first === second || (typeof first === "object" || typeof second === "object") && JSON.stringify(first) === JSON.stringify(second);
+/** Undefined for a missing part. */
+export const parsePart = <T>(text: string | undefined): T | undefined => text === undefined ? undefined : JSON.parse(text) as T;
 
 // Three-way merge: keep `stored` wherever the writer left `base` unchanged, so a window holding
 // older data cannot overwrite another window's newer edits. Depth counts object levels merged key by key.
@@ -60,10 +64,19 @@ export const mergeChanges = (stored: unknown, value: unknown, base: unknown, dep
   return merged;
 };
 
+const sfxPasses = (projects: Record<string, unknown>, projectId: string): SfxPass[] => {
+  const project = Object.prototype.hasOwnProperty.call(projects, projectId) ? projects[projectId] : null;
+  const passes = isObject(project) && Array.isArray(project.sfxPasses) ? project.sfxPasses : [];
+  return passes.flatMap((pass) => parseSfxPass(pass) ?? []);
+};
+
 class CorruptManifest extends Error {}
 
 export class ManifestStore {
   private writes: Promise<void> = Promise.resolve();
+  // The manifest as JSON text per top-level key, valid while the file on disk is still the one it was read from.
+  // Text cannot be changed by a caller, and an unchanged part is neither parsed nor serialized again.
+  private cache: { stamp: string; parts: Map<string, string> } | null = null;
 
   constructor(
     private readonly fs: Fs,
@@ -120,19 +133,55 @@ export class ManifestStore {
     catch (error) { throw new CorruptManifest(String(error)); }
   }
 
-  async update(change: (manifest: Manifest) => void): Promise<void> {
+  private stamp(): string {
+    try {
+      const { mtimeMs, size, ino } = this.fs.statSync(this.manifestPath);
+      return `${mtimeMs}:${size}:${ino}`;
+    } catch (_error) { return ""; }
+  }
+
+  private remember(stamp: string, manifest: Manifest): Map<string, string> {
+    const parts = new Map(Object.entries(manifest).flatMap(([key, value]): [string, string][] => value === undefined ? [] : [[key, JSON.stringify(value)]]));
+    this.cache = { stamp, parts };
+    return parts;
+  }
+
+  /** JSON text of one top-level part of the manifest. */
+  async part(key: keyof Manifest): Promise<string | undefined> {
+    const stamp = this.stamp();
+    const parts = stamp && this.cache?.stamp === stamp ? this.cache.parts : this.remember(stamp, await this.read());
+    return parts.get(key);
+  }
+
+  /** `change` reads parts as JSON text and returns the new text of the parts it replaces. */
+  async update(change: (part: (key: keyof Manifest) => string | undefined) => Partial<Record<keyof Manifest, string>>): Promise<void> {
     const operation = this.writes.then(() => this.withLock(async () => {
-      const manifest = this.readLocked();
-      const previous = JSON.stringify(manifest);
-      change(manifest);
-      if (JSON.stringify(manifest) === previous) return;
-      manifest.updatedAt = new Date().toISOString();
+      const stamp = this.stamp();
+      const parts = stamp && this.cache?.stamp === stamp ? this.cache.parts : this.remember(stamp, this.readLocked());
+      const changed = Object.entries(change((key) => parts.get(key))).filter(([key, text]) => text !== parts.get(key));
+      if (!changed.length) return;
+      const next = new Map([...parts, ...changed, ["updatedAt", JSON.stringify(new Date().toISOString())]]);
       this.backup();
-      this.writeJson(this.manifestPath, manifest);
+      this.writeText(this.manifestPath, `{${Array.from(next, ([key, text]) => `${JSON.stringify(key)}:${text}`).join(",")}}\n`);
+      this.cache = { stamp: this.stamp(), parts: next };
       this.pruneBackups();
     }));
     this.writes = operation.catch(() => undefined);
     await operation;
+  }
+
+  async readSfxPasses(projectId: string): Promise<SfxPass[]> {
+    return sfxPasses(parsePart(await this.part("projects")) ?? {}, projectId);
+  }
+
+  async updateSfxPasses(projectId: string, change: { add?: SfxPass; remove?: string }): Promise<void> {
+    await this.update((part) => {
+      const projects = parsePart<Record<string, unknown>>(part("projects")) ?? {};
+      const passes = sfxPasses(projects, projectId).filter((pass) => pass.id !== change.remove);
+      if (change.add) passes.push(change.add);
+      const project = projects[projectId];
+      return { projects: JSON.stringify({ ...projects, [projectId]: { ...(isObject(project) ? project : {}), sfxPasses: passes.slice(-MAX_SFX_PASSES) } }) };
+    });
   }
 
   async withLock<T>(operation: () => Promise<T>): Promise<T> {
@@ -186,10 +235,14 @@ export class ManifestStore {
   }
 
   writeJson(filePath: string, value: unknown): void {
+    this.writeText(filePath, `${JSON.stringify(value)}\n`);
+  }
+
+  private writeText(filePath: string, text: string): void {
     this.fs.mkdirSync(this.path.dirname(filePath), { recursive: true });
     const temporary = `${filePath}.tmp-${pid()}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     try {
-      this.fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`, { encoding: "utf8", flag: "wx" });
+      this.fs.writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
       this.fs.renameSync(temporary, filePath);
     } finally { try { this.fs.unlinkSync(temporary); } catch (_error) {} }
   }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { distributionXml, componentScript, welcomeRtfd, conclusionRtfd, flattenRtfdScript, hasSharedInstallerRow } from "./macos-installer.mjs";
+import { addEarshotScript, distributionXml, earshotPostinstall, componentScript, welcomeRtfd, conclusionRtfd, flattenRtfdScript, hasSharedInstallerRow } from "./macos-installer.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (file) => readFileSync(path.join(root, file), "utf8");
@@ -173,6 +173,20 @@ for (const target of ["adobe", "resolve"]) {
   assert.ok(install.indexOf("if /usr/bin/pgrep") < install.indexOf('/bin/mkdir -p "$parent"'), "Running applications must be rejected before filesystem mutation");
   assert.doesNotMatch(install, /storage-location|sounddesigner\.json|\/Users\/|\$HOME/);
 }
+// earshot: both installers take the same fixed version, look for an installed one first and never stop the installation.
+const earshotSource = /earshot\[listen,mcp\] @ https:\/\/github\.com\/Leonxlnx\/earshot\/archive\/[0-9a-f]{40}\.zip/;
+assert.equal(addEarshotScript.match(earshotSource)[0], windowsInstaller.match(earshotSource)[0]);
+const uvVersion = /astral-sh\/uv\/releases\/download\/([\d.]+)\//;
+assert.equal(addEarshotScript.match(uvVersion)[1], windowsInstaller.match(uvVersion)[1]);
+assert.match(windowsInstaller, /DownloadFile\(UvUrl, archive\);\s*CheckHash\(archive, UvHash\);\s*ZipFile\.ExtractToDirectory/);
+assert.ok(addEarshotScript.indexOf("shasum -a 256 -c") < addEarshotScript.indexOf("/usr/bin/tar -xzf"), "Check the download before it is opened");
+assert.ok(addEarshotScript.indexOf("already installed") < addEarshotScript.indexOf("/usr/bin/curl"));
+assert.match(earshotPostinstall, /sudo -u "\$user"[^\n]*&\nexit 0\n$/, "It runs as the user and the installer does not wait");
+assert.match(xml, /<line choice="earshot"\/>/);
+context.system.sysctl = () => 1;
+assert.equal(context.appleSilicon(), true);
+context.system.sysctl = () => { throw new Error("unknown"); };
+assert.equal(context.appleSilicon(), false);
 const updaterSource = read("src/js/main/updater.ts");
 const scoring = updaterSource.slice(updaterSource.indexOf("const trustedGithubUrl"), updaterSource.indexOf("const requestLatestRelease"));
 // Execute the actual scoring implementation after TypeScript erasure.
