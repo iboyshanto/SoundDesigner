@@ -1,3 +1,4 @@
+import "./legacyBrowser";
 import { mount } from "svelte";
 import "../../../src/js/index.scss";
 import App from "../../../src/js/main/App.svelte";

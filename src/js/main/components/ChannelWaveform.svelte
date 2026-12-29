@@ -214,5 +214,5 @@
     {/if}
   {/if}
   {#if !loading}<span aria-live="polite" class="sr-only">Showing {effectiveMode.toLowerCase()} waveform</span>{/if}
-  <span class="channel-playhead" style:display={playedPercent < 0 || playedPercent > 100 ? "none" : null} style:inset-inline-start={`${playedPercent}%`}>{#if progress > 0.02 && progress < 0.98}<i>{Math.round(progress * 100)}%</i>{/if}</span>
+  <span class="channel-playhead" style:display={playedPercent < 0 || playedPercent > 100 ? "none" : null} style:left={`${playedPercent}%`}>{#if progress > 0.02 && progress < 0.98}<i>{Math.round(progress * 100)}%</i>{/if}</span>
 </div>

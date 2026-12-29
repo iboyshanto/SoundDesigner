@@ -29,6 +29,7 @@
         "babel-plugin-transform-scss": "^1.2.0",
         "core-js": "^3.50.0",
         "cross-env": "^7.0.3",
+        "esbuild": "^0.25.12",
         "fs-extra": "^10.1.0",
         "rimraf": "^3.0.2",
         "rollup": "^4.64.3",

@@ -9,6 +9,7 @@ const events = new Map<string, (...args: any[]) => any>();
 const revealedFiles: string[] = [];
 mock.module("electron", () => ({
   app: { getPath: () => "/unused-test-app-data" },
+  net: {}, protocol: {}, // Bun shares this mock with legacyRuntime.test.ts and cannot add names later.
   BrowserWindow: {}, dialog: {}, shell: { showItemInFolder: (value: string) => revealedFiles.push(value) },
   nativeImage: { createFromDataURL: () => ({ resize: () => ({}) }) },
   ipcMain: { handle: (name: string, handler: any) => handlers.set(name, handler), on: (name: string, handler: any) => events.set(name, handler) },

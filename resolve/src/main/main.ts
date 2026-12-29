@@ -1,3 +1,4 @@
+import "./legacyRuntime";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -68,7 +69,7 @@ const registerUiProtocol = (): void => {
     if (requestedUrl.host === MEDIA_HOST) {
       try {
         const encodedPath = requestedUrl.pathname.replace(/^\/+/, "");
-        const filePath = Buffer.from(encodedPath, "base64url").toString("utf8");
+        const filePath = Buffer.from(encodedPath, "base64").toString("utf8");
         const extension = path.extname(filePath).toLowerCase();
         if (!isSupportedMediaPath(filePath)) {
           return new Response("Unsupported media path.", { status: 400 });
@@ -76,7 +77,8 @@ const registerUiProtocol = (): void => {
         const details = await stat(filePath);
         if (!details.isFile()) return new Response("SoundDesigner media file was not found.", { status: 404 });
         if (details.size > 512 * 1024 * 1024) return new Response("Media file is too large.", { status: 413 });
-        return createMediaResponse(request, filePath, details.size, UI_CONTENT_TYPES[extension] ?? `audio/${extension.slice(1)}`);
+        // filePath lets legacyRuntime serve the file natively; newer hosts ignore it.
+        return Object.assign(createMediaResponse(request, filePath, details.size, UI_CONTENT_TYPES[extension] ?? `audio/${extension.slice(1)}`), { filePath });
       } catch {
         return new Response("SoundDesigner media file was not found.", { status: 404 });
       }
@@ -199,7 +201,8 @@ const createWindow = (): void => {
     },
   });
   mainWindow.setMenu(null);
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  if (mainWindow.webContents.setWindowOpenHandler) mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  else mainWindow.webContents.on("new-window", (event: any) => event.preventDefault()); // Electron before 12
   mainWindow.webContents.on("will-navigate", (event: any, requestedUrl: string) => {
     if (!requestedUrl.startsWith(`${UI_ORIGIN}/`)) event.preventDefault();
   });

@@ -26,7 +26,7 @@ describe("shared renderer boundary", () => {
   });
   test("Resolve renderer contains only the entry and adapter", async () => {
     const files = (await filesBelow(rendererRoot)).map((file) => path.relative(rendererRoot, file).replaceAll("\\", "/")).sort();
-    expect(files).toEqual(["bridge.ts", "entry.ts"]);
+    expect(files).toEqual(["bridge.ts", "entry.ts", "legacyBrowser.ts"]);
   });
 
   test("both host entries import the authoritative App", async () => {

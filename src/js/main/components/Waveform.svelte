@@ -89,5 +89,5 @@
       </div>
     </div>
   {/if}
-  {#if !compact}<span class="waveform-playhead" style:inset-inline-start={`${playedPercent}%`}></span>{/if}
+  {#if !compact}<span class="waveform-playhead" style:left={`${playedPercent}%`}></span>{/if}
 </div>

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron/renderer";
+import { contextBridge, ipcRenderer } from "electron";
 import { PLUGIN_VERSION, type BridgeError, type CloudSfxMediaRequest, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type ImportAudioRequest, type InsertAudioRequest, type LibraryScanProgress, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveSfxDensity, type ResolveSfxPlacementRequest, type ResolveSfxScope, type SoundDesignerBridge } from "../shared/types";
 
 const bridge: SoundDesignerBridge = {

@@ -5,8 +5,13 @@ import { AUDIO_INPUT_EXTENSIONS } from "../shared/audioFormats";
 const SCHEME = "sounddesigner:";
 const OPTIONAL_HOST_PREFIX = "app/";
 
-export const isTrustedUiSender = (event: { sender?: { mainFrame?: unknown }; senderFrame?: { url?: string } | null }): boolean =>
-  Boolean(event.senderFrame && event.senderFrame === event.sender?.mainFrame && event.senderFrame.url === "sounddesigner://app/index.html");
+const UI_PAGE = "sounddesigner://app/index.html";
+
+export const isTrustedUiSender = (event: { sender?: { mainFrame?: unknown; getURL?(): string }; senderFrame?: { url?: string } | null }): boolean => {
+  // Electron 8/9 has no frame objects; there the preload, and so IPC, exists only in the main frame.
+  if (event.sender && !("mainFrame" in event.sender) && !("senderFrame" in event)) return event.sender.getURL?.() === UI_PAGE;
+  return Boolean(event.senderFrame && event.senderFrame === event.sender?.mainFrame && event.senderFrame.url === UI_PAGE);
+};
 
 export const isSupportedMediaPath = (filePath: string): boolean =>
   path.isAbsolute(filePath) && AUDIO_INPUT_EXTENSIONS.has(path.extname(filePath).slice(1).toLocaleLowerCase("en-US"));

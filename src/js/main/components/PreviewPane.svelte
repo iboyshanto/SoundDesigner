@@ -263,7 +263,7 @@
           ondragstart={onSegmentDragStart}
           ondragend={onSegmentDragEnd}
           role="group"
-          style:inset-inline-start={`${visibleSelection.left}%`}
+          style:left={`${visibleSelection.left}%`}
           style:width={`${visibleSelection.right - visibleSelection.left}%`}
         >
           <span

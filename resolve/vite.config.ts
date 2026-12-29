@@ -24,14 +24,34 @@ const resolveCompatibility = () => ({
   },
 });
 
+// Resolve 18's Chromium 80-83 ignores inset-* and the two-sided logical shorthands. The panel is always left-to-right.
+const insetSides: Record<string, string[]> = {
+  "inset": ["top", "right", "bottom", "left"],
+  "inset-inline": ["left", "right"], "inset-inline-start": ["left"], "inset-inline-end": ["right"],
+  "inset-block": ["top", "bottom"], "inset-block-start": ["top"], "inset-block-end": ["bottom"],
+};
+const expandLogicalProperties = {
+  postcssPlugin: "sounddesigner-logical-properties",
+  Declaration(declaration: any) {
+    const { prop, value } = declaration;
+    const sides = insetSides[prop] ?? (/^(margin|padding|border)-(inline|block)$/.test(prop) ? [`${prop}-start`, `${prop}-end`] : null);
+    if (!sides) return;
+    // A border value applies whole to both sides; the others may list one value per side, with spaces inside calc().
+    const values = prop.startsWith("border") || sides.length === 1 ? [value] : value.match(/(?:[^\s(]|\((?:[^()]|\([^()]*\))*\))+/g);
+    sides.forEach((side, index) => declaration.cloneBefore({ prop: side, value: values[index] ?? values[index - 2] ?? values[0] }));
+    declaration.remove();
+  },
+};
+
 export default defineConfig({
   root,
   base: "./",
   plugins: [resolveCompatibility(), svelte()],
+  css: { postcss: { plugins: [expandLogicalProperties] } },
   build: {
     outDir: path.join(root, "dist", "renderer"),
     emptyOutDir: true,
     sourcemap: false,
-    target: "chrome88",
+    target: "chrome80",
   },
 });

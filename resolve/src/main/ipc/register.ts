@@ -1,8 +1,8 @@
 import path from "node:path";
 import * as fs from "node:fs";
 import { FreesoundCredentialStore } from "../../../../src/js/platform/credentials";
-import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { ContractError, parseDragPath, parseExternalUrl, parseImportAudioRequest, parseInsertAudioRequest, parsePortableLibraryMetadata, parsePortablePreferences, parseResolveSfxAnalysisRequest, parseResolveSfxPlacementRequest } from "../../shared/contracts";
 import { PLUGIN_VERSION, type BridgeResult, type CloudSfxMediaRequest, type CloudSfxSearchItem, type CloudSfxSearchRequest, type FreesoundDownloadRequest, type FreesoundPreviewRequest, type FreesoundSearchRequest, type GithubReleaseResponse, type LibraryLabelColor, type LibrarySnapshot, type PortableLibraryMetadata, type PortablePreferences, type PreparedAudioFile, type PreparedAudioWriteRequest, type RemoteAudioProgress, type ResolveContext, type StorageInfo } from "../../shared/types";
@@ -103,12 +103,12 @@ const safeFileName = (value: string): string => value
 const stableId = (value: string): string => createHash("sha1").update(value).digest("hex").slice(0, 16);
 
 const writeAtomically = async (outputPath: string, bytes: Uint8Array): Promise<void> => {
-  const temporaryPath = `${outputPath}.${randomUUID()}.part`;
+  const temporaryPath = `${outputPath}.${randomBytes(16).toString("hex")}.part`;
   try {
     await writeFile(temporaryPath, bytes);
     await rename(temporaryPath, outputPath);
   } finally {
-    await rm(temporaryPath, { force: true }).catch(() => undefined);
+    await unlink(temporaryPath).catch(() => undefined);
   }
 };
 
